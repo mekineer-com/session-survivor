@@ -5,6 +5,7 @@ import subprocess
 import sys
 import unittest
 from collections import defaultdict
+from pathlib import Path
 from types import SimpleNamespace
 
 from compact_claude_session import compact_record, compact_tool_use_result, prepare_atomic_session, validate_claude_records
@@ -57,7 +58,7 @@ class ClaudeSafePreservationTest(unittest.TestCase):
                 records[4]["toolUseResult"] = {"unknown": long}
                 lines = [json.dumps(record, ensure_ascii=False).encode() + ending for record in records]
                 source = b"".join(lines)
-                result = prepare_atomic_session(source, max_tool_output_chars=80)
+                result = prepare_atomic_session(source)
                 output = [json.loads(line) for line in result.candidate_bytes.splitlines()]
                 self.assertEqual(output[2], records[2])
                 self.assertEqual(output[5:], records[5:])
@@ -76,9 +77,9 @@ class ClaudeSafePreservationTest(unittest.TestCase):
                 self.assertEqual(result.source_sha256, hashlib.sha256(source).hexdigest())
                 self.assertEqual(result.candidate_sha256, hashlib.sha256(result.candidate_bytes).hexdigest())
                 self.assertEqual(result.changes, {"thinking_blocks_removed": 1, "tool_outputs_truncated": 2, "records_changed": 2})
-                self.assertEqual(prepare_atomic_session(result.candidate_bytes, max_tool_output_chars=80).candidate_bytes,
+                self.assertEqual(prepare_atomic_session(result.candidate_bytes).candidate_bytes,
                                  result.candidate_bytes)
-                self.assertEqual(prepare_atomic_session(result.candidate_bytes, max_tool_output_chars=80).changes, {})
+                self.assertEqual(prepare_atomic_session(result.candidate_bytes).changes, {})
 
     def test_atomic_profile_protects_summary_only_sessions_and_rejects_broken_graphs(self):
         records = [row("user", "u", None, "Retained summary"),
@@ -89,8 +90,48 @@ class ClaudeSafePreservationTest(unittest.TestCase):
         records[1]["parentUuid"] = "missing"
         with self.assertRaisesRegex(ValueError, "parent"):
             prepare_atomic_session(b"\n".join(json.dumps(record).encode() for record in records))
-        with self.assertRaisesRegex(ValueError, ">= 80"):
-            prepare_atomic_session(source, max_tool_output_chars=79)
+        for malformed in (b'[]', b'null', b'\n', b'{"type":'):
+            with self.subTest(malformed=malformed), self.assertRaises(ValueError):
+                prepare_atomic_session(malformed)
+
+    def test_atomic_profile_keeps_latest_completed_turn_before_failed_recap(self):
+        for error in (None, {"isApiErrorMessage": True}, {"error": "invalid_request"}):
+            with self.subTest(error=error):
+                records = [
+                    row("user", "old_user", None, "Older question"),
+                    row("assistant", "old_thinking", "old_user", [
+                        {"type": "thinking", "thinking": "old bulk", "signature": "whole"}]),
+                    row("assistant", "old_answer", "old_thinking", "Older answer"),
+                    {"type": "system", "subtype": "compact_boundary", "uuid": "boundary",
+                     "parentUuid": None, "logicalParentUuid": "old_answer",
+                     "compactMetadata": {"preservedMessages": {"uuids": ["old_user"]}}},
+                    dict(row("user", "summary", "boundary", "Native summary"), isCompactSummary=True),
+                    row("user", "latest_user", "summary", "Latest successful question"),
+                    row("assistant", "latest_thinking", "latest_user", [
+                        {"type": "thinking", "thinking": "latest bulk", "signature": "keep whole"}]),
+                    dict(row("user", "meta", "latest_thinking", "Injected meta context"), isMeta=True),
+                    row("assistant", "latest_use", "meta", [
+                        {"type": "tool_use", "id": "latest-call", "name": "fictional", "input": {}}]),
+                    row("user", "latest_result", "latest_use", [
+                        {"type": "tool_result", "tool_use_id": "latest-call", "content": "latest full result " * 100}]),
+                    row("assistant", "latest_answer", "latest_result", "Latest successful answer"),
+                    row("user", "recap", "latest_answer", "Tool-free recap prompt"),
+                ]
+                records[1]["message"]["id"] = records[2]["message"]["id"] = "old-message"
+                records[6]["message"]["id"] = records[8]["message"]["id"] = "latest-message"
+                records[1]["opaque"] = "Preserve escaped surrogate: \ud83d"
+                if error is not None:
+                    records.append(dict(row("assistant", "failure", "recap", "Context length failure"), **error))
+                lines = [json.dumps(record).encode() + b"\n" for record in records]
+                result = prepare_atomic_session(b"".join(lines))
+                output_lines = result.candidate_bytes.splitlines(keepends=True)
+                self.assertEqual(output_lines[3:], lines[3:])
+                old_thinking = json.loads(output_lines[1])
+                self.assertEqual(old_thinking["message"]["content"], [])
+                self.assertEqual(old_thinking["opaque"], records[1]["opaque"])
+                self.assertEqual(old_thinking["message"]["id"], "old-message")
+                self.assertEqual(result.changes, {"thinking_blocks_removed": 1, "records_changed": 1})
+                self.assertEqual(prepare_atomic_session(result.candidate_bytes).candidate_bytes, result.candidate_bytes)
 
     def test_atomic_import_and_preparation_do_not_load_cli_or_posix_modules(self):
         code = '''
@@ -104,7 +145,8 @@ from compact_claude_session import prepare_atomic_session
 result = prepare_atomic_session(b'{"type":"user","uuid":"fictional","message":{"role":"user","content":"hello"}}')
 assert result.changes == {}
 '''
-        subprocess.run([sys.executable, "-c", code], check=True, capture_output=True)
+        subprocess.run([sys.executable, "-c", code], check=True, capture_output=True,
+                       cwd=Path(__file__).parent)
 
     def test_agent_settings_are_preserved_unchanged(self):
         for selection in ("fictional-alpha", "fictional-beta", ""):

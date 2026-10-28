@@ -14,8 +14,6 @@ from typing import Any
 from artifact_publish import publish_artifacts
 from compact_claude_session import (
     backfill_assistant_models,
-    COMMAND_WRAPPER_RE,
-    CONTINUATION_SUMMARY_PREFIX,
     extract_message_text,
     is_meta_noise,
     is_continuation_summary,

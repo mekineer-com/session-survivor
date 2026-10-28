@@ -10,4 +10,4 @@ requires-python = ">=3.10"
 license-files = ["LICENSE"]
 
 [tool.setuptools]
-py-modules = ["compact_claude_session", "artifact_publish", "lineage"]
+py-modules = ["compact_claude_session"]

@@ -429,8 +429,10 @@ candidate = prepare_atomic_session(closed_session_bytes)
 It returns candidate bytes, source/candidate SHA-256 hashes and change counts;
 it neither reads nor replaces a file. The caller must prove writer/tool exit
 and manage validation, backups and adoption. Dialogue, Presence, record identity
-and the latest primary turn stay intact; eligible older thinking/results can be
+and the latest answered, non-error primary turn stay intact, including any later
+unanswered/error-only prompts; eligible older thinking/results can be
 reduced. Unchanged lines stay byte-identical. It reports no token savings.
+The Python package exposes this callable; standalone CLI tools remain in the source checkout.
 
 Claude chat-resume mode (`chat_claude_session.py`):
 

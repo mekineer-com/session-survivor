@@ -438,23 +438,37 @@ class AtomicSessionCandidate:
     changes: dict[str, int]
 
 
-def prepare_atomic_session(source_bytes: bytes, *, max_tool_output_chars: int = 400) -> AtomicSessionCandidate:
+def prepare_atomic_session(source_bytes: bytes) -> AtomicSessionCandidate:
     """Prepare a settled, writer-idle transcript; the caller owns adoption/proof.
 
     Keep unchanged lines byte-identical. Reuse the native transformer only on
     older primary message content, never its CLI metadata/file-history policy.
     """
-    if max_tool_output_chars < 80:
-        raise ValueError("max_tool_output_chars must be >= 80")
     lines = source_bytes.splitlines(keepends=True)
     records = [json.loads(line) for line in lines]
+    if any(not isinstance(record, dict) for record in records):
+        raise ValueError("Claude session records must be JSON objects")
     validate_claude_records(records)
-    starts = [index for index, record in enumerate(records)
-              if not record.get("isSidechain") and is_user_turn_start(record)]
-    latest_start = starts[-1] if starts else 0
-    args = SimpleNamespace(max_tool_output_chars=max_tool_output_chars, compact_text_results=True)
+    # A failed recap or meta injection must not displace the last answered turn.
+    latest_start = 0
+    pending_start = None
+    answered = False
+    for index, record in enumerate(records):
+        if record.get("isSidechain") or record.get("isMeta"):
+            continue
+        if is_user_turn_start(record):
+            if pending_start is not None and answered:
+                latest_start = pending_start
+            pending_start, answered = index, False
+        elif pending_start is not None and record.get("type") == "assistant":
+            if record.get("isApiErrorMessage") or record.get("error"):
+                answered = False
+            elif extract_message_text(record["message"].get("content")):
+                answered = True
+    if pending_start is not None and answered:
+        latest_start = pending_start
+    args = SimpleNamespace(max_tool_output_chars=400, compact_text_results=True)
     changes: dict[str, int] = defaultdict(int)
-    transformed = []
     output = []
     for index, (record, line) in enumerate(zip(records, lines)):
         candidate = record
@@ -467,11 +481,9 @@ def prepare_atomic_session(source_bytes: bytes, *, max_tool_output_chars: int = 
                 candidate = copy.deepcopy(record)
                 candidate["message"]["content"] = reduced
                 ending = b"\r\n" if line.endswith(b"\r\n") else b"\n" if line.endswith(b"\n") else b""
-                line = json.dumps(candidate, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + ending
+                line = json.dumps(candidate, ensure_ascii=True, separators=(",", ":")).encode("utf-8") + ending
                 changes["records_changed"] += 1
-        transformed.append(candidate)
         output.append(line)
-    validate_claude_records(transformed)
     candidate_bytes = b"".join(output)
     return AtomicSessionCandidate(candidate_bytes, sha256_bytes(source_bytes),
                                   sha256_bytes(candidate_bytes), dict(changes))
