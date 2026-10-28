@@ -1,9 +1,13 @@
 import copy
+import hashlib
+import json
+import subprocess
+import sys
 import unittest
 from collections import defaultdict
 from types import SimpleNamespace
 
-from compact_claude_session import compact_record, compact_tool_use_result, validate_claude_records
+from compact_claude_session import compact_record, compact_tool_use_result, prepare_atomic_session, validate_claude_records
 
 
 def row(kind, uuid, parent, content):
@@ -12,6 +16,96 @@ def row(kind, uuid, parent, content):
 
 
 class ClaudeSafePreservationTest(unittest.TestCase):
+    def test_atomic_profile_preserves_dialogue_envelopes_and_latest_turn(self):
+        long = "fictional full dialogue and result " * 300
+        for as_blocks, ending in ((False, b"\n"), (True, b"\r\n")):
+            with self.subTest(as_blocks=as_blocks):
+                text = lambda value: [{"type": "text", "text": value}] if as_blocks else value
+                records = [
+                    {"type": "attachment", "uuid": "presence", "parentUuid": None,
+                     "attachment": {"type": "prompt_snapshot", "content": long}},
+                    {"type": "agent-setting", "agentSetting": "fictional-persona", "sessionId": "fictional"},
+                    row("user", "u0", "presence", text(long)),
+                    row("assistant", "a0", "u0", [
+                        {"type": "thinking", "thinking": long, "signature": "whole signature"},
+                        {"type": "text", "text": long},
+                        *[{"type": "tool_use", "id": name, "name": "fictional_tool", "input": {"text": long}}
+                          for name in ("plain", "blocks", "unknown")],
+                    ]),
+                    row("user", "r0", "a0", [
+                        {"type": "text", "text": "Mixed dialogue stays verbatim"},
+                        {"type": "tool_result", "tool_use_id": "plain", "content": long, "is_error": True},
+                        {"type": "tool_result", "tool_use_id": "blocks", "content": [{"type": "text", "text": long}]},
+                        {"type": "tool_result", "tool_use_id": "unknown", "content": [
+                            {"type": "text", "text": long}, {"type": "future_result", "data": long}]},
+                    ]),
+                    row("assistant", "a_done", "r0", text(long)),
+                    row("user", "u1", "a_done", text("<atomic_turn_context>scope</atomic_turn_context>\n" + long)),
+                    row("assistant", "a1", "u1", [
+                        {"type": "thinking", "thinking": long, "signature": "latest signature"},
+                        {"type": "text", "text": long},
+                    ]),
+                    {"type": "future-support", "uuid": "support", "parentUuid": "a1", "opaque": long},
+                ]
+                records.extend([
+                    dict(row("user", "side_user", "a1", text(long)), isSidechain=True),
+                    dict(row("assistant", "side_answer", "side_user", text(long)), isSidechain=True),
+                ])
+                for record in records:
+                    if record["type"] == "assistant":
+                        record["message"].update(model="fictional-model", usage={"output_tokens": 10, "future_usage": long})
+                records[4]["toolUseResult"] = {"unknown": long}
+                lines = [json.dumps(record, ensure_ascii=False).encode() + ending for record in records]
+                source = b"".join(lines)
+                result = prepare_atomic_session(source, max_tool_output_chars=80)
+                output = [json.loads(line) for line in result.candidate_bytes.splitlines()]
+                self.assertEqual(output[2], records[2])
+                self.assertEqual(output[5:], records[5:])
+                self.assertEqual(output[3]["message"]["content"], records[3]["message"]["content"][1:])
+                self.assertEqual(output[3]["message"]["usage"], records[3]["message"]["usage"])
+                blocks = output[4]["message"]["content"]
+                self.assertEqual(blocks[0], records[4]["message"]["content"][0])
+                self.assertEqual(blocks[3], records[4]["message"]["content"][3])
+                self.assertTrue(blocks[1]["is_error"])
+                self.assertEqual(output[4]["toolUseResult"], records[4]["toolUseResult"])
+                self.assertIn("original length=", blocks[1]["content"])
+                self.assertIn("original length=", blocks[2]["content"][0]["text"])
+                candidate_lines = result.candidate_bytes.splitlines(keepends=True)
+                for index in (0, 1, 2, 5, 6, 7, 8, 9, 10):
+                    self.assertEqual(candidate_lines[index], lines[index])
+                self.assertEqual(result.source_sha256, hashlib.sha256(source).hexdigest())
+                self.assertEqual(result.candidate_sha256, hashlib.sha256(result.candidate_bytes).hexdigest())
+                self.assertEqual(result.changes, {"thinking_blocks_removed": 1, "tool_outputs_truncated": 2, "records_changed": 2})
+                self.assertEqual(prepare_atomic_session(result.candidate_bytes, max_tool_output_chars=80).candidate_bytes,
+                                 result.candidate_bytes)
+                self.assertEqual(prepare_atomic_session(result.candidate_bytes, max_tool_output_chars=80).changes, {})
+
+    def test_atomic_profile_protects_summary_only_sessions_and_rejects_broken_graphs(self):
+        records = [row("user", "u", None, "Retained summary"),
+                   row("assistant", "a", "u", [{"type": "thinking", "thinking": "retained", "signature": "complete"}])]
+        records[0]["isCompactSummary"] = True
+        source = b"\n".join(json.dumps(record).encode() for record in records)
+        self.assertEqual(prepare_atomic_session(source).candidate_bytes, source)
+        records[1]["parentUuid"] = "missing"
+        with self.assertRaisesRegex(ValueError, "parent"):
+            prepare_atomic_session(b"\n".join(json.dumps(record).encode() for record in records))
+        with self.assertRaisesRegex(ValueError, ">= 80"):
+            prepare_atomic_session(source, max_tool_output_chars=79)
+
+    def test_atomic_import_and_preparation_do_not_load_cli_or_posix_modules(self):
+        code = '''
+import importlib.abc, sys
+class RejectCLI(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, *args):
+        if fullname in {"artifact_publish", "lineage", "fcntl", "chat_claude_session"}:
+            raise AssertionError("CLI dependency imported: " + fullname)
+sys.meta_path.insert(0, RejectCLI())
+from compact_claude_session import prepare_atomic_session
+result = prepare_atomic_session(b'{"type":"user","uuid":"fictional","message":{"role":"user","content":"hello"}}')
+assert result.changes == {}
+'''
+        subprocess.run([sys.executable, "-c", code], check=True, capture_output=True)
+
     def test_agent_settings_are_preserved_unchanged(self):
         for selection in ("fictional-alpha", "fictional-beta", ""):
             record = {"type": "agent-setting", "agentSetting": selection,

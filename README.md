@@ -419,6 +419,19 @@ Current `safe` trimming targets:
   - `AGENTS.md`, `HANDOFF.md`, `CLAUDE.md`
   - report fields: `anchor_sources`, `anchor_hashes`, `anchor_missing`
 
+Atomic's callable profile is separate from these CLI policies:
+
+```python
+from compact_claude_session import prepare_atomic_session
+candidate = prepare_atomic_session(closed_session_bytes)
+```
+
+It returns candidate bytes, source/candidate SHA-256 hashes and change counts;
+it neither reads nor replaces a file. The caller must prove writer/tool exit
+and manage validation, backups and adoption. Dialogue, Presence, record identity
+and the latest primary turn stay intact; eligible older thinking/results can be
+reduced. Unchanged lines stay byte-identical. It reports no token savings.
+
 Claude chat-resume mode (`chat_claude_session.py`):
 
 - purpose:
