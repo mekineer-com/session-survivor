@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import pathlib
+import re
 import sys
 import uuid
 from types import SimpleNamespace
@@ -14,10 +15,6 @@ from typing import Any
 from artifact_publish import publish_artifacts
 from compact_claude_session import (
     backfill_assistant_models,
-    extract_message_text,
-    is_meta_noise,
-    is_continuation_summary,
-    is_user_turn_start,
     compact_record as compact_native_record,
     validate_claude_records,
 )
@@ -26,6 +23,13 @@ from lineage import build_compaction_manifest
 
 DEFAULT_OUTPUT_ROOT = pathlib.Path("/home/marcos/apps-codex/session-survivor/outputs/claude-chat-resume")
 PLACEHOLDER = "[Compacted Claude chat message"
+COMMAND_WRAPPER_RE = re.compile(
+    r"^\s*<command-name>.*?</command-name>\s*"
+    r"<command-message>.*?</command-message>\s*"
+    r"<command-args>.*?</command-args>\s*$",
+    re.DOTALL,
+)
+CONTINUATION_SUMMARY_PREFIX = "This session is being continued from a previous conversation that ran out of context."
 
 
 def parse_args() -> argparse.Namespace:
@@ -109,6 +113,48 @@ def relative_output_path(path: pathlib.Path) -> pathlib.Path:
     return pathlib.Path(path.name)
 
 
+def extract_message_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content.strip()
+    if not isinstance(content, list):
+        return ""
+
+    chunks: list[str] = []
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") != "text":
+            continue
+        text = item.get("text")
+        if isinstance(text, str) and text.strip():
+            chunks.append(text.strip())
+    return "\n\n".join(chunks).strip()
+
+
+def is_meta_noise(text: str) -> bool:
+    normalized = text.strip()
+    if not normalized:
+        return False
+    if normalized.startswith("<local-command-caveat>") and normalized.endswith("</local-command-caveat>"):
+        return True
+    if normalized.startswith("<local-command-stdout>") and normalized.endswith("</local-command-stdout>"):
+        return True
+    if normalized.startswith("<local-command-stderr>") and normalized.endswith("</local-command-stderr>"):
+        return True
+    if COMMAND_WRAPPER_RE.match(normalized):
+        return True
+    if normalized.startswith("<task-notification>"):
+        return True
+    return False
+
+
+def is_continuation_summary(text: str) -> bool:
+    normalized = text.strip()
+    if not normalized.startswith(CONTINUATION_SUMMARY_PREFIX):
+        return False
+    return "\n\nSummary:" in normalized
+
+
 def stable_uuid(source: pathlib.Path, line_no: int) -> str:
     namespace = uuid.uuid5(uuid.NAMESPACE_URL, str(source))
     return str(uuid.uuid5(namespace, f"line-{line_no}"))
@@ -169,6 +215,21 @@ def chat_envelope_fields(obj: dict[str, Any], defaults: dict[str, str]) -> dict[
         if fallback:
             out[key] = fallback
     return out
+
+
+def is_user_turn_start(obj: dict[str, Any]) -> bool:
+    if obj.get("type") != "user" or obj.get("isCompactSummary"):
+        return False
+    message = obj.get("message")
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return False
+    content = message.get("content")
+    if isinstance(content, list) and any(
+        isinstance(block, dict) and block.get("type") == "tool_result" for block in content
+    ):
+        return False
+    text = extract_message_text(content)
+    return bool(text and not is_meta_noise(text) and not is_continuation_summary(text))
 
 
 def conversation_roots(records: list[dict[str, Any]]) -> dict[str, str]:

@@ -7,12 +7,11 @@ import copy
 import hashlib
 import json
 import pathlib
-import re
 import sys
-from collections import defaultdict
-from dataclasses import dataclass
-from types import SimpleNamespace
 from typing import Any
+
+from artifact_publish import publish_artifacts
+from lineage import build_compaction_manifest
 
 
 DEFAULT_OUTPUT_ROOT = pathlib.Path("/home/marcos/apps-codex/session-survivor/outputs/claude")
@@ -20,72 +19,6 @@ TOOL_OUTPUT_PLACEHOLDER = "[Compacted Claude tool result"
 LOCAL_COMMAND_PLACEHOLDER = "[Compacted Claude local command"
 FILE_HISTORY_PLACEHOLDER = "[Compacted Claude file history"
 DEFAULT_ASSISTANT_MODEL = "claude-sonnet-4-6"
-
-
-COMMAND_WRAPPER_RE = re.compile(
-    r"^\s*<command-name>.*?</command-name>\s*"
-    r"<command-message>.*?</command-message>\s*"
-    r"<command-args>.*?</command-args>\s*$",
-    re.DOTALL,
-)
-CONTINUATION_SUMMARY_PREFIX = "This session is being continued from a previous conversation that ran out of context."
-
-
-def extract_message_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content.strip()
-    if not isinstance(content, list):
-        return ""
-
-    chunks: list[str] = []
-    for item in content:
-        if not isinstance(item, dict):
-            continue
-        if item.get("type") != "text":
-            continue
-        text = item.get("text")
-        if isinstance(text, str) and text.strip():
-            chunks.append(text.strip())
-    return "\n\n".join(chunks).strip()
-
-
-def is_meta_noise(text: str) -> bool:
-    normalized = text.strip()
-    if not normalized:
-        return False
-    if normalized.startswith("<local-command-caveat>") and normalized.endswith("</local-command-caveat>"):
-        return True
-    if normalized.startswith("<local-command-stdout>") and normalized.endswith("</local-command-stdout>"):
-        return True
-    if normalized.startswith("<local-command-stderr>") and normalized.endswith("</local-command-stderr>"):
-        return True
-    if COMMAND_WRAPPER_RE.match(normalized):
-        return True
-    if normalized.startswith("<task-notification>"):
-        return True
-    return False
-
-
-def is_continuation_summary(text: str) -> bool:
-    normalized = text.strip()
-    if not normalized.startswith(CONTINUATION_SUMMARY_PREFIX):
-        return False
-    return "\n\nSummary:" in normalized
-
-
-def is_user_turn_start(obj: dict[str, Any]) -> bool:
-    if obj.get("type") != "user" or obj.get("isCompactSummary"):
-        return False
-    message = obj.get("message")
-    if not isinstance(message, dict) or message.get("role") != "user":
-        return False
-    content = message.get("content")
-    if isinstance(content, list) and any(
-        isinstance(block, dict) and block.get("type") == "tool_result" for block in content
-    ):
-        return False
-    text = extract_message_text(content)
-    return bool(text and not is_meta_noise(text) and not is_continuation_summary(text))
 
 
 def parse_args() -> argparse.Namespace:
@@ -240,14 +173,6 @@ def compact_message_content(item: dict[str, Any], args: argparse.Namespace, stat
             out["content"] = compacted
             if changed:
                 state["tool_outputs_truncated"] += 1
-        elif (getattr(args, "compact_text_results", False) and isinstance(content, list)
-              and all(isinstance(part, dict) and part.get("type") == "text"
-                      and isinstance(part.get("text"), str) for part in content)):
-            for part in content:
-                part["text"], changed = shorten(part["text"], args.max_tool_output_chars,
-                                                TOOL_OUTPUT_PLACEHOLDER)
-                if changed:
-                    state["tool_outputs_truncated"] += 1
 
     return out
 
@@ -430,69 +355,7 @@ def backfill_assistant_models(
     return changed
 
 
-@dataclass(frozen=True)
-class AtomicSessionCandidate:
-    candidate_bytes: bytes
-    source_sha256: str
-    candidate_sha256: str
-    changes: dict[str, int]
-
-
-def prepare_atomic_session(source_bytes: bytes) -> AtomicSessionCandidate:
-    """Prepare a settled, writer-idle transcript; the caller owns adoption/proof.
-
-    Keep unchanged lines byte-identical. Reuse the native transformer only on
-    older primary message content, never its CLI metadata/file-history policy.
-    """
-    lines = source_bytes.splitlines(keepends=True)
-    records = [json.loads(line) for line in lines]
-    if any(not isinstance(record, dict) for record in records):
-        raise ValueError("Claude session records must be JSON objects")
-    validate_claude_records(records)
-    # A failed recap or meta injection must not displace the last answered turn.
-    latest_start = 0
-    pending_start = None
-    answered = False
-    for index, record in enumerate(records):
-        if record.get("isSidechain") or record.get("isMeta"):
-            continue
-        if is_user_turn_start(record):
-            if pending_start is not None and answered:
-                latest_start = pending_start
-            pending_start, answered = index, False
-        elif pending_start is not None and record.get("type") == "assistant":
-            if record.get("isApiErrorMessage") or record.get("error"):
-                answered = False
-            elif extract_message_text(record["message"].get("content")):
-                answered = True
-    if pending_start is not None and answered:
-        latest_start = pending_start
-    args = SimpleNamespace(max_tool_output_chars=400, compact_text_results=True)
-    changes: dict[str, int] = defaultdict(int)
-    output = []
-    for index, (record, line) in enumerate(zip(records, lines)):
-        candidate = record
-        if index < latest_start and not record.get("isSidechain") and record.get("type") in {"user", "assistant"}:
-            message = record["message"]
-            content = message.get("content")
-            reduced = compact_record({"type": record["type"], "message": {"content": content}},
-                                     args, changes)["message"]["content"]
-            if reduced != content:
-                candidate = copy.deepcopy(record)
-                candidate["message"]["content"] = reduced
-                ending = b"\r\n" if line.endswith(b"\r\n") else b"\n" if line.endswith(b"\n") else b""
-                line = json.dumps(candidate, ensure_ascii=True, separators=(",", ":")).encode("utf-8") + ending
-                changes["records_changed"] += 1
-        output.append(line)
-    candidate_bytes = b"".join(output)
-    return AtomicSessionCandidate(candidate_bytes, sha256_bytes(source_bytes),
-                                  sha256_bytes(candidate_bytes), dict(changes))
-
-
 def main() -> int:
-    from artifact_publish import publish_artifacts
-    from lineage import build_compaction_manifest
-
     args = parse_args()
 
     source = pathlib.Path(args.session).expanduser().resolve()
