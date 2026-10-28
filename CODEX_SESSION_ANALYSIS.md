@@ -8,6 +8,19 @@ It is written for operators using agentic CLI day to day.
 For the source-code-level loader contract, read `CODEX_CLI_SESSION_MEMORY.md`.
 For model-specific JSONL differences, read `CODEX_MODEL_JSONL_COMPAT.md`.
 
+## Locating Rollouts And Final Replies
+
+- A rollout remains in its start-date directory as later turns append. Find a
+  known session UUID across `sessions/*/*/*/`, not only today's directory.
+- Restrict discovery to names ending in `.jsonl`; repair backups may sit beside
+  the live rollout as `.jsonl.bak-*` and contain duplicate text.
+- The completed turn's final reply is
+  `event_msg.payload.type=task_complete` -> `payload.last_agent_message`; a
+  read-only watcher does not need to reconstruct it from response items.
+- Initial `session_meta.payload` identifies `cwd`, `originator` and `source`,
+  which distinguish interactive, exec and spawned-agent rollouts more reliably
+  than the often-generic session-index title.
+
 ## Native Compaction And Authored Memory
 In one session, 30 authored summaries remained in the saved history, but only
 12 were separately readable in the native checkpoint, one of them shortened.

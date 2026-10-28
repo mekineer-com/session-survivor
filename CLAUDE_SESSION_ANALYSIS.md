@@ -29,6 +29,11 @@ Anthropic documents the [background-state locations](https://code.claude.com/doc
   blanket replacement of every UUID string.
 - Dialogue uses `type=user|assistant` and `message.role/content`. Preserve
   the message payload unchanged during full-fidelity recovery.
+- One response can span multiple assistant rows. Thinking-only and text rows may
+  both report `message.stop_reason=end_turn`; a read-only final-reply watcher must
+  require a text block rather than treating the last stopped row as the answer.
+- Completed turns may be followed by `system` rows such as `turn_duration` or
+  `stop_hook_summary`. They are boundaries, not reply text.
 - Preserve assistant `message.model`. Missing models crashed an older
   2.1.195 resume path; existing compactors backfill from observed model metadata.
 - Preserve compact-summary flags such as `isCompactSummary`; a continuation
@@ -40,7 +45,8 @@ Anthropic documents the [background-state locations](https://code.claude.com/doc
 - Keep complete thinking blocks in full-fidelity recovery. If the chosen
   compaction profile removes them, remove whole blocks, never blank signatures.
 - `custom-title` stores `customTitle` and usually `sessionId`. Keeping dialogue
-  while losing this record can break name-based resume.
+  while losing this record can break name-based resume. It may repeat each turn;
+  the latest value is authoritative.
 - `agent-setting` stores `agentSetting` and `sessionId` independently of the
   dialogue ancestry. Keep these native rows unchanged and in physical order;
   custom titles do not preserve the selected agent definition.
