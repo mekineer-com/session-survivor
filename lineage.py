@@ -101,7 +101,7 @@ def build_compaction_manifest(
     compacted_lines: int,
     bytes_saved: int,
     keep_last_turns: int,
-    max_replacement_records: int,
+    max_replacement_records: int | None,
     history_mode: str | None = None,
 ) -> dict[str, Any]:
     source_resolved = source.resolve()

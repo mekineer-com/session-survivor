@@ -290,6 +290,7 @@ Use this order:
 
 - keeps normal turn structure
 - keeps chat messages as-is
+- preserves existing native checkpoints unchanged; there is no eight-item cut
 - trims heavy payloads (reasoning blobs, large tool output/input)
 - compacts repeated AGENTS/scratch text in metadata and synthetic paths
 
@@ -308,6 +309,7 @@ Use this order:
 - preserves the newest old-history compacted checkpoint and all native-tail checkpoints unchanged, including messages, native memory and paired metadata; there is no 50-message cut
 - strips older old-history `payload.replacement_history` because it is superseded bulk
 - keeps a native safe-compacted recent tail (`--safe-tail-turns`, default `1`)
+- does not preserve native rewind to older checkpoints; ordinary continuation is the supported path
 - max chat message cap defaults to `--max-message-chars 20000` (to avoid truncating weekly-summary blocks)
 - drops old boundary-event spam from the historical section
 - keeps old completion boundaries but removes stale error payloads so resume does not rebuild `accumulated-errors.txt`

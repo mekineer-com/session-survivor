@@ -12,7 +12,7 @@ from typing import Any
 
 from artifact_publish import publish_artifacts
 from codex_safety import codex_history_mode
-from compact_codex_session import MAX_COMPACTED_REPLACEMENT_HISTORY, compact_record, core_format_warnings
+from compact_codex_session import compact_record, core_format_warnings
 from lineage import build_compaction_manifest, describe_lineage
 
 
@@ -727,7 +727,7 @@ def main() -> int:
         compacted_lines=compacted_validation["line_count"],
         bytes_saved=len(original_bytes) - len(compacted_bytes),
         keep_last_turns=0,
-        max_replacement_records=MAX_COMPACTED_REPLACEMENT_HISTORY,
+        max_replacement_records=None,
         history_mode=history_mode,
     )
     manifest.setdefault("policy", {})

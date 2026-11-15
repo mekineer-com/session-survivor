@@ -13,6 +13,8 @@ import sys
 import tempfile
 import threading
 
+from chat_codex_v3 import strip_compacted_replacement_history
+
 REPO = Path(__file__).resolve().parent
 CODEX = shutil.which('codex')
 assert CODEX, 'Codex must be installed'
@@ -258,6 +260,35 @@ try:
         repeat = profile(candidate, mode + '-repeated')
         assert candidate.read_bytes() == repeat.read_bytes(), 'cleanup is not idempotent'
         assert model_records(candidate) == original_model, 'active checkpoint/model records changed'
+
+        safe_output = ROOT / (mode + '-safe')
+        subprocess.run([sys.executable, str(REPO / 'compact_codex_session.py'), str(paths[0]),
+                        '--profile', 'safe', '--output-root', str(safe_output)],
+                       env=environment(store), capture_output=True, text=True, check=True, timeout=30)
+        safe_manifest = json.loads(next((safe_output / 'manifests').rglob('*.manifest.json')).read_text())
+        assert model_records(Path(safe_manifest['artifacts']['compacted_copy'])) == original_model
+        assert safe_manifest['policy']['max_replacement_records'] is None
+
+        # V3 deliberately replaces native checkpoints with authored summaries.
+        # A readable shell must load; orphan metadata must trigger the negative control.
+        shell_rows, _ = strip_compacted_replacement_history(rows)
+        last_checkpoint = max(i for i, row in enumerate(rows) if row.get('type') == 'compacted')
+        marker = 'FICTIONAL_CHECKPOINT_SUMMARY'
+        shell_rows[last_checkpoint]['payload']['message'] = marker
+        for orphan in (False, True):
+            check_store = setup(mode + '-v3-shell-' + str(orphan))
+            check_rows = json.loads(json.dumps(shell_rows))
+            if orphan:
+                check_rows[last_checkpoint]['payload']['replacement_history_metadata'] = rows[last_checkpoint]['payload']['replacement_history_metadata']
+            check_path = check_store / 'sessions' / paths[0].name
+            check_path.parent.mkdir()
+            check_path.write_text(''.join(json.dumps(row) + '\n' for row in check_rows))
+            check = subprocess.run([CODEX, '-a', 'never', 'exec', '-s', 'read-only',
+                'resume', sid, '--skip-git-repo-check', '--json', 'SHELL_PROBE'],
+                env=environment(check_store), cwd=ROOT / 'work', capture_output=True, text=True, timeout=30)
+            assert check.returncode == 0, check.stderr
+            assert (marker in json.dumps(requests[-1]['input'])) == (not orphan), (mode, orphan)
+        print(mode, 'PASS: safe checkpoint preserved; v3 readable shell reaches model; orphan control rejected', flush=True)
 
         cold = setup(mode + '-cold')
         restored = cold / 'sessions' / paths[0].name

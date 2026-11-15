@@ -108,6 +108,7 @@ What it does:
 
 - keeps normal turn structure
 - keeps line count stable relative to source
+- preserves existing native checkpoints unchanged
 - trims bulk only (reasoning blobs, large tool output/input, repeated AGENTS payloads)
 
 ### `resume`
@@ -131,6 +132,9 @@ What it does:
 - preserves the newest old-history checkpoint and native-tail checkpoints unchanged, and strips superseded older checkpoint bulk
 - drops old boundary-event spam from old history
 - keeps a native safe-compacted tail (`--safe-tail-turns`, default `1`)
+
+Native rewind to older checkpoints is unsupported after chat cleanup. Ordinary
+continuation is supported; no extra checkpoint copies are kept for rewind.
 
 ## Critical Reproduction Rule
 

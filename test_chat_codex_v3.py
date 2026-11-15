@@ -5,7 +5,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
-from chat_codex_v3 import parse_weekly_summaries, run
+from chat_codex_v3 import parse_weekly_summaries, run, strip_compacted_replacement_history
 from export_codex_summary_source import ChatRow, collect_rows, write_exports
 
 
@@ -37,6 +37,26 @@ def fixture(root: Path, days=("2026-05-01", "2026-05-08")):
 
 
 class ChatCodexV3Test(unittest.TestCase):
+    def test_checkpoint_history_and_metadata_are_removed_together(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, _, args = fixture(Path(directory))
+            rows = [json.loads(line) for line in source.read_text().splitlines()]
+            anchor = {"type": "compacted", "payload": {
+                "message": "Fictional readable summary",
+                "replacement_history": [{"type": "compaction", "encrypted_content": "fictional-memory"}],
+                "replacement_history_metadata": [{"marker": 0}],
+                "future_field": 7,
+            }}
+            rows.insert(-1, anchor)
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            before = source.read_bytes()
+            report = run(args)
+            output = [json.loads(line) for line in Path(report["compacted_copy"]).read_text().splitlines()]
+            kept = next(row for row in output if row.get("type") == "compacted")
+            self.assertEqual(kept["payload"], {"message": "Fictional readable summary", "future_field": 7})
+            self.assertEqual(strip_compacted_replacement_history([kept]), ([kept], 0))
+            self.assertEqual(source.read_bytes(), before)
+
     def test_rejects_empty_and_overlapping_summaries(self):
         with self.assertRaisesRegex(ValueError, "non-empty body"):
             parse_weekly_summaries("## Week of May 1\n", 2026)

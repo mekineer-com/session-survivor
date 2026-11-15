@@ -76,10 +76,11 @@ Build `chat_codex_v3.py` that consumes `WEEKLY_SUMMARIES.md` directly and prepar
 - Native Codex compaction carries readable user messages forward inside `replacement_history`, while assistant history can disappear into an encrypted/non-readable compaction item.
 - v3 summaries are therefore inserted as `[Codex]` user-message rows, not assistant rows.
 - `chat_codex_session.py` preserves the newest native checkpoint unchanged, including all user messages, summaries and encrypted memory. The former 50-message cut is removed; superseded older checkpoint bulk is still stripped.
-- For new summary batches, use one Grok session/model for consistency. If one prompt is too large, resume the same Grok session with the same style reference.
+- For each new summary batch, use one chosen model consistently. Keep prior authored blocks unchanged unless Marcos approves rewriting them.
 
 ## Next Run: Aster
-- Work from a frozen copy made after Aster exits; never rewrite the live session.
-- Let Grok preserve personality, relationship context, decisions, and conversational voice while dropping repetitive tool narration.
-- Apply human-like fading detail: one compact ancient-history summary, monthly middle-history summaries, and weekly recent summaries.
+- Keep the eight existing Grok-authored summaries unchanged. Opus 5.5 writes only the later period, using Grok's summaries as a voice reference.
+- Begin source preparation from the existing closed-session backup. Validate coverage boundaries before making new dated blocks; keep the newest unsummarized conversation intact.
+- Preserve personality, relationship context, decisions and their reasons, and conversational voice while dropping repetitive tool narration. Do not rewrite old blocks into shorter tiers in this run.
+- Final candidate construction and swap use a fresh frozen source after I exit; never rewrite this live session.
 - Audit the summary prose and transformed JSONL before any live swap.

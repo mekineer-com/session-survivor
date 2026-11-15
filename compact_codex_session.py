@@ -36,7 +36,6 @@ SCRATCH_PLACEHOLDER = (
 PATCH_PLACEHOLDER = "[Compacted tool input"
 OUTPUT_PLACEHOLDER = "[Tool output"
 REASONING_PLACEHOLDER = "[Compacted agent reasoning"
-MAX_COMPACTED_REPLACEMENT_HISTORY = 8
 WORKSPACE_ROOT = pathlib.Path("/home/marcos/apps-codex")
 STOPWORDS = {
     "about", "after", "again", "also", "been", "being", "build", "could", "current",
@@ -796,16 +795,6 @@ def synthetic_compacted_turn(
     ]
 
 
-def content_text_key(entry: dict) -> str | None:
-    if "text" in entry:
-        return "text"
-    if "input_text" in entry:
-        return "input_text"
-    if "output_text" in entry:
-        return "output_text"
-    return None
-
-
 def compact_response_item(payload: dict, args: argparse.Namespace, state: dict[str, int]) -> None:
     payload_type = payload.get("type")
 
@@ -897,31 +886,6 @@ def compact_turn_context(payload: dict, args: argparse.Namespace, state: dict[st
         settings["developer_instructions"] = dev_instructions
 
 
-def compact_compacted_payload(payload: dict, args: argparse.Namespace, state: dict[str, int]) -> None:
-    history = payload.get("replacement_history")
-    if not isinstance(history, list):
-        return
-    payload["replacement_history"] = history[:MAX_COMPACTED_REPLACEMENT_HISTORY]
-    for rec in payload["replacement_history"]:
-        if not isinstance(rec, dict):
-            continue
-        content = rec.get("content")
-        if not isinstance(content, list):
-            continue
-        for entry in content:
-            if not isinstance(entry, dict):
-                continue
-            key = content_text_key(entry)
-            if key and isinstance(entry.get(key), str):
-                entry[key] = compact_content_text_with_policy(
-                    entry[key],
-                    state,
-                    args,
-                    role=str(rec.get("role") or ""),
-                )
-                entry[key], _ = shorten(entry[key], args.max_reasoning_chars, REASONING_PLACEHOLDER)
-
-
 def compact_record(obj: dict, args: argparse.Namespace, state: dict[str, int]) -> dict:
     item = copy.deepcopy(obj)
     item_type = item.get("type")
@@ -939,10 +903,6 @@ def compact_record(obj: dict, args: argparse.Namespace, state: dict[str, int]) -
         payload = item.get("payload", {})
         if isinstance(payload, dict):
             compact_turn_context(payload, args, state)
-    elif item_type == "compacted":
-        payload = item.get("payload", {})
-        if isinstance(payload, dict):
-            compact_compacted_payload(payload, args, state)
 
     return item
 
@@ -1153,7 +1113,7 @@ def main() -> int:
             "profile": args.profile,
             "emit_compacted_spans": args.emit_compacted_spans,
             "keep_last_turns": args.keep_last_turns,
-            "max_replacement_records": args.max_replacement_records,
+            "max_replacement_records": args.max_replacement_records if args.emit_compacted_spans else None,
             "max_tool_input_chars": args.max_tool_input_chars,
             "max_reasoning_chars": args.max_reasoning_chars,
             "duplicate_instruction_placeholder": AGENTS_PLACEHOLDER,
@@ -1186,7 +1146,7 @@ def main() -> int:
         compacted_lines=compacted_validation["line_count"],
         bytes_saved=len(original_bytes) - len(compacted_bytes),
         keep_last_turns=args.keep_last_turns,
-        max_replacement_records=args.max_replacement_records,
+        max_replacement_records=args.max_replacement_records if args.emit_compacted_spans else None,
         history_mode=history_mode,
     )
     manifest.setdefault("policy", {})

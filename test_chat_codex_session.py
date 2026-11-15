@@ -4,8 +4,11 @@ from collections import defaultdict
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
+import subprocess
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -193,6 +196,7 @@ class ChatCodexSessionTest(unittest.TestCase):
             "replacement_history_metadata": [{"marker": i} for i in range(len(history))],
             "retained_context": {"future_field": 7},
         }}
+        self.assertEqual(compact_record(anchor, SimpleNamespace(), defaultdict(int)), anchor)
         for mode in ("legacy", "paginated"):
             for position in ("header", "old-turn", "safe-tail"):
                 with self.subTest(mode=mode, position=position), tempfile.TemporaryDirectory() as directory:
@@ -205,6 +209,8 @@ class ChatCodexSessionTest(unittest.TestCase):
                             row["ordinal"] = ordinal
                     source.write_text("".join(json.dumps(row) + "\n" for row in rows))
                     self.assertEqual(run_candidate(args), 0)
+                    manifest = json.loads(public_paths[3].read_text())
+                    self.assertIsNone(manifest["policy"]["max_replacement_records"])
                     candidate = public_paths[1]
                     for attempt in range(2):
                         output = [json.loads(line) for line in candidate.read_text().splitlines()]
@@ -219,6 +225,37 @@ class ChatCodexSessionTest(unittest.TestCase):
         call = {"type": "response_item", "payload": {"type": "function_call", "arguments": '{"value":"' + "x" * 500 + '"}'}}
         compacted = compact_record(call, args, defaultdict(int))
         json.loads(compacted["payload"]["arguments"])
+
+    def test_safe_cli_keeps_full_native_checkpoint(self) -> None:
+        history = [
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": f"Fictional question {i}: " + "x" * 500}]}
+            for i in range(60)
+        ] + [{"type": "compaction", "encrypted_content": "fictional-native-memory"}]
+        anchor = {"type": "compacted", "payload": {
+            "message": "", "replacement_history": history,
+            "replacement_history_metadata": [{"marker": i} for i in range(len(history))],
+        }}
+        for mode in ("legacy", "paginated"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                source, output, _, _ = candidate_fixture(Path(directory))
+                rows = [json.loads(line) for line in source.read_text().splitlines()]
+                rows.insert(-1, anchor)
+                rows.insert(0, {"type": "session_meta", "payload": {"history_mode": mode}})
+                if mode == "paginated":
+                    for ordinal, row in enumerate(rows):
+                        row["ordinal"] = ordinal
+                source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                env = dict(os.environ)
+                env.pop("CODEX_THREAD_ID", None)
+                subprocess.run([
+                    sys.executable, str(Path(__file__).with_name("compact_codex_session.py")),
+                    str(source), "--profile", "safe", "--output-root", str(output),
+                ], env=env, capture_output=True, text=True, check=True)
+                candidate = [json.loads(line) for line in (output / "compacted/synthetic.jsonl").read_text().splitlines()]
+                self.assertEqual(next(row for row in candidate if row.get("type") == "compacted"), anchor)
+                for folder, suffix in (("manifests", "manifest"), ("reports", "report")):
+                    record = json.loads((output / folder / f"synthetic.{suffix}.json").read_text())
+                    self.assertIsNone(record["policy"]["max_replacement_records"])
 
     def test_failed_build_publishes_nothing_and_can_retry(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -479,6 +479,7 @@ def strip_compacted_replacement_history(rows: list[dict[str, Any]]) -> tuple[lis
             continue
         new_payload = dict(payload)
         new_payload.pop("replacement_history", None)
+        new_payload.pop("replacement_history_metadata", None)
         new_row = dict(row)
         new_row["payload"] = new_payload
         stripped.append(new_row)
