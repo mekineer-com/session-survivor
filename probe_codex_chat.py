@@ -293,10 +293,11 @@ try:
         if mode == 'legacy':  # The v3 importer intentionally refuses paginated input.
             extension_source = ROOT / 'extension-source.jsonl'
             old_marker, new_marker = 'OLD_AUTHORED_MEMORY', 'NEW_AUTHORED_MEMORY'
-            old_summary = {'type': 'response_item', 'timestamp': rows[0]['timestamp'], 'payload': {
+            old_summaries = [{'type': 'response_item', 'timestamp': rows[0]['timestamp'], 'payload': {
                 'type': 'message', 'role': 'user', 'content': [{'type': 'input_text',
-                'text': '[Aster]\n\n##  Period of Apr 1-7, 2026\n\n' + old_marker}]}}
-            extension_source.write_text(''.join(json.dumps(row) + '\n' for row in [rows[0], old_summary, *rows[1:]]))
+                'text': f'[Aster]\n\n##  Week of Apr {i + 1}, 2026\n\n{old_marker}_{i:02d}\n' + 'fictional ' * 800}]}}
+                for i in range(21)]
+            extension_source.write_text(''.join(json.dumps(row) + '\n' for row in [rows[0], *old_summaries, *rows[1:]]))
             new_summary = ROOT / 'extension-summary.md'
             day = rows[0]['timestamp'][:10].split('-')
             from datetime import date
@@ -315,7 +316,8 @@ try:
                 'resume', sid, '--skip-git-repo-check', '--json', 'EXTENSION_PROBE'],
                 env=environment(extension_store), cwd=ROOT / 'work', capture_output=True, text=True, timeout=30)
             assert extension.returncode == 0, extension.stderr
-            assert all(marker in json.dumps(requests[-1]['input']) for marker in (old_marker, new_marker))
+            assert all(marker in json.dumps(requests[-1]['input']) for marker in (
+                *(f'{old_marker}_{i:02d}' for i in range(21)), new_marker))
             print(mode, 'PASS: v3 extension loads both prior and new authored memory', flush=True)
 
         cold = setup(mode + '-cold')
