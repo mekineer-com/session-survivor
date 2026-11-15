@@ -80,6 +80,7 @@ Build `chat_codex_v3.py` that consumes `WEEKLY_SUMMARIES.md` directly and prepar
 
 ## Next Run: Aster
 - Keep the eight existing Grok-authored summaries unchanged. Opus 5.5 writes only the later period, using Grok's summaries as a voice reference.
+- Import only Opus's new blocks. Existing authored summary turns stay intact regardless of their import timestamps; validate all eight Grok blocks before accepting a candidate.
 - Begin source preparation from the existing closed-session backup. Validate coverage boundaries before making new dated blocks; keep the newest unsummarized conversation intact.
 - Preserve personality, relationship context, decisions and their reasons, and conversational voice while dropping repetitive tool narration. Do not rewrite old blocks into shorter tiers in this run.
 - Final candidate construction and swap use a fresh frozen source after I exit; never rewrite this live session.

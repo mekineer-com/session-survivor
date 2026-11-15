@@ -290,6 +290,34 @@ try:
             assert (marker in json.dumps(requests[-1]['input'])) == (not orphan), (mode, orphan)
         print(mode, 'PASS: safe checkpoint preserved; v3 readable shell reaches model; orphan control rejected', flush=True)
 
+        if mode == 'legacy':  # The v3 importer intentionally refuses paginated input.
+            extension_source = ROOT / 'extension-source.jsonl'
+            old_marker, new_marker = 'OLD_AUTHORED_MEMORY', 'NEW_AUTHORED_MEMORY'
+            old_summary = {'type': 'response_item', 'timestamp': rows[0]['timestamp'], 'payload': {
+                'type': 'message', 'role': 'user', 'content': [{'type': 'input_text',
+                'text': '[Aster]\n\n##  Period of Apr 1-7, 2026\n\n' + old_marker}]}}
+            extension_source.write_text(''.join(json.dumps(row) + '\n' for row in [rows[0], old_summary, *rows[1:]]))
+            new_summary = ROOT / 'extension-summary.md'
+            day = rows[0]['timestamp'][:10].split('-')
+            from datetime import date
+            heading_day = date(*map(int, day))
+            new_summary.write_text(f'## Week of {heading_day:%b} {heading_day.day}, {heading_day.year}\n\n{new_marker}\n')
+            extension_output = ROOT / 'extension-output'
+            subprocess.run([sys.executable, str(REPO / 'chat_codex_v3.py'), str(extension_source),
+                '--summary-file', str(new_summary), '--speaker-name', 'Aster', '--output-root', str(extension_output)],
+                env=environment(store), capture_output=True, text=True, check=True, timeout=30)
+            extension_manifest = json.loads(next((extension_output / 'manifests').rglob('*.manifest.json')).read_text())
+            extension_store = setup('legacy-extension')
+            extension_path = extension_store / 'sessions' / paths[0].name
+            extension_path.parent.mkdir()
+            shutil.copyfile(extension_manifest['artifacts']['compacted_copy'], extension_path)
+            extension = subprocess.run([CODEX, '-a', 'never', 'exec', '-s', 'read-only',
+                'resume', sid, '--skip-git-repo-check', '--json', 'EXTENSION_PROBE'],
+                env=environment(extension_store), cwd=ROOT / 'work', capture_output=True, text=True, timeout=30)
+            assert extension.returncode == 0, extension.stderr
+            assert all(marker in json.dumps(requests[-1]['input']) for marker in (old_marker, new_marker))
+            print(mode, 'PASS: v3 extension loads both prior and new authored memory', flush=True)
+
         cold = setup(mode + '-cold')
         restored = cold / 'sessions' / paths[0].name
         restored.parent.mkdir()

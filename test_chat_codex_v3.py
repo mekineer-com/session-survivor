@@ -5,7 +5,8 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
-from chat_codex_v3 import parse_weekly_summaries, run, strip_compacted_replacement_history
+from chat_codex_v3 import (build_synthetic_week_turn, make_old_units, parse_weekly_summaries,
+                           run, strip_compacted_replacement_history)
 from export_codex_summary_source import ChatRow, collect_rows, write_exports
 
 
@@ -37,6 +38,31 @@ def fixture(root: Path, days=("2026-05-01", "2026-05-08")):
 
 
 class ChatCodexV3Test(unittest.TestCase):
+    def test_extension_preserves_authored_summaries_with_import_timestamps(self):
+        for position, heading in ((p, h) for p in ("header", "turn") for h in (
+            "## Period of Apr 1-7, 2026", "##  Period of Apr 1-7, 2026",
+            "##\tWeek of Apr 1-7, 2026", "## Week of\tApr 1-7, 2026",
+        )):
+            with self.subTest(position=position, heading=heading), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source, summary, args = fixture(root, ("2026-05-08", "2026-05-15"))
+                rows = [json.loads(line) for line in source.read_text().splitlines()]
+                week = parse_weekly_summaries(heading + "\n\nOriginal authored memory.", 2026)[0]
+                units = make_old_units([], [rows[:4]], [datetime(2026, 5, 8, tzinfo=timezone.utc)])
+                generated = build_synthetic_week_turn(week, units, source, 0, "Aster")
+                original = [generated[1]] if position == "header" else generated
+                rows[0:0] = original
+                source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                summary.write_text("## Week of May 8, 2026\n\nNew authored memory.\n")
+                args.speaker_name = "Aster"
+                report = run(args)
+                output = [json.loads(line) for line in Path(report["compacted_copy"]).read_text().splitlines()]
+                self.assertEqual(output[:len(original)], original)
+                self.assertEqual(report["warnings"], [])
+                self.assertEqual(report["changes"]["inserted_week_summaries"], 1)
+                self.assertFalse(any("question 0" in json.dumps(row) for row in output))
+                self.assertTrue(any("question 1" in json.dumps(row) for row in output))
+
     def test_checkpoint_history_and_metadata_are_removed_together(self):
         with tempfile.TemporaryDirectory() as directory:
             source, _, args = fixture(Path(directory))

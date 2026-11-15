@@ -278,6 +278,18 @@ def is_user_assistant_message_row(row: dict[str, Any]) -> bool:
     return role in {"user", "assistant"}
 
 
+def is_authored_summary_row(row: dict[str, Any]) -> bool:
+    if not is_user_assistant_message_row(row) or row["payload"].get("role") != "user":
+        return False
+    content = row["payload"].get("content")
+    if not isinstance(content, list):
+        return False
+    text = "\n".join(part.get("text", "") for part in content
+                     if isinstance(part, dict) and isinstance(part.get("text"), str))
+    prefix = re.match(r"^\[[^\]\r\n]+\]\s*\n", text)
+    return bool(prefix and SUMMARY_HEADER_RE.match(text[prefix.end():].lstrip().split("\n", 1)[0]))
+
+
 def make_old_units(
     header_rows: list[dict[str, Any]],
     old_turns: list[list[dict[str, Any]]],
@@ -292,7 +304,7 @@ def make_old_units(
             units.append(
                 OldUnit(
                     rows=[row],
-                    matchable=True,
+                    matchable=not is_authored_summary_row(row),
                     start_dt=dt,
                     end_dt=dt,
                     model_context_window=None,
@@ -318,7 +330,7 @@ def make_old_units(
         units.append(
             OldUnit(
                 rows=info.rows,
-                matchable=True,
+                matchable=not any(is_authored_summary_row(row) for row in turn),
                 start_dt=info.start_dt,
                 end_dt=info.end_dt,
                 model_context_window=info.model_context_window,
@@ -521,6 +533,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     compacted_copy = output_root / "compacted" / rel
     report_path = output_root / "reports" / rel.with_suffix(".report.json")
     manifest_path = output_root / "manifests" / rel.with_suffix(".manifest.json")
+    if source in {original_copy, compacted_copy, report_path, manifest_path}:
+        raise ValueError("Source and output paths collide; use a fresh output root.")
 
     original_bytes = source.read_bytes()
     original_sha256 = sha256_bytes(original_bytes)
