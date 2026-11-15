@@ -235,7 +235,7 @@ Session markers:
 - `chat_codex_session.py`
   - recommended default for Codex live maintenance
   - Codex hybrid chat extractor for resume: chat-only old history + native safe tail
-  - keeps the newest compacted checkpoint shape, prunes its `replacement_history` user-message bulk, and strips older checkpoint bulk
+  - preserves the newest compacted checkpoint unchanged, including all user messages and native memory, and strips superseded older checkpoint bulk
   - safe tail rows are compacted with Codex `safe` rules (tool/output trimming, reasoning cleanup)
   - supports `--latest`, `--show-summary`, and `--show-lineage`
 - `chat_codex_v3.py`
@@ -305,8 +305,7 @@ Use this order:
 - old history becomes chat-focused (`user`/`assistant` text)
 - emits one user/final-assistant replay pair per old turn for current Codex TUI history
 - keeps old-history compacted rows with readable summary text
-- keeps the newest old-history compacted checkpoint row, but prunes non-summary `replacement_history` user-message bulk by default
-- lets the chat-specific checkpoint policy prune native-tail checkpoints; generic safe trimming never cuts them first
+- preserves the newest old-history compacted checkpoint and all native-tail checkpoints unchanged, including messages, native memory and paired metadata; there is no 50-message cut
 - strips older old-history `payload.replacement_history` because it is superseded bulk
 - keeps a native safe-compacted recent tail (`--safe-tail-turns`, default `1`)
 - max chat message cap defaults to `--max-message-chars 20000` (to avoid truncating weekly-summary blocks)
@@ -348,7 +347,7 @@ Why this flow:
 - `chat_codex_v3.py` preserves continuity by replacing long raw history with week summaries.
 - summary source keeps each native turn together under its UTC start day, including cross-midnight answers.
 - `chat_codex_v3.py` strips compacted `replacement_history` so Codex rebuilds memory from the inserted summaries; the next native compact creates a fresh checkpoint.
-- `chat_codex_session.py` keeps the newest native checkpoint shape, prunes non-summary user-message bulk from `replacement_history`, strips older checkpoint bulk, and preserves readable compacted messages.
+- `chat_codex_session.py` preserves the newest native checkpoint unchanged, strips superseded older checkpoint bulk, and preserves readable compacted messages.
 
 Summary policy:
 

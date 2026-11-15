@@ -75,7 +75,7 @@ Build `chat_codex_v3.py` that consumes `WEEKLY_SUMMARIES.md` directly and prepar
 ## Current Nuance
 - Native Codex compaction carries readable user messages forward inside `replacement_history`, while assistant history can disappear into an encrypted/non-readable compaction item.
 - v3 summaries are therefore inserted as `[Codex]` user-message rows, not assistant rows.
-- `chat_codex_session.py` protects named Week/Period summaries and prunes ordinary old user-message bulk from `replacement_history`, keeping the newest checkpoint shape plus the last 50 ordinary user messages by default.
+- `chat_codex_session.py` preserves the newest native checkpoint unchanged, including all user messages, summaries and encrypted memory. The former 50-message cut is removed; superseded older checkpoint bulk is still stripped.
 - For new summary batches, use one Grok session/model for consistency. If one prompt is too large, resume the same Grok session with the same style reference.
 
 ## Next Run: Aster

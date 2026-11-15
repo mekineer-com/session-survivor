@@ -31,6 +31,7 @@ python3 chat_codex_session.py "$TARGET" --output-root "$RUN" --show-summary
    - candidate parses line by line as JSON
    - its first row retains the target session ID
    - existing authored summary rows remain
+   - the latest native checkpoint payload is unchanged, including all messages, encrypted memory and paired metadata
 5. Keep the full original in the run's `original/` tree. Copy the candidate to a
    temporary file beside the live target, validate it again, then rename it over
    the target. A same-directory rename is the atomic swap.
@@ -127,7 +128,7 @@ What it does:
 
 - keeps old chat text (`user` and `assistant`)
 - keeps old-history compacted row shells/messages
-- keeps the newest old-history checkpoint row, prunes its ordinary user-message bulk, and strips older checkpoint bulk
+- preserves the newest old-history checkpoint and native-tail checkpoints unchanged, and strips superseded older checkpoint bulk
 - drops old boundary-event spam from old history
 - keeps a native safe-compacted tail (`--safe-tail-turns`, default `1`)
 

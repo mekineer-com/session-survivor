@@ -189,7 +189,7 @@ In [chat_codex_session.py](/home/marcos/apps-codex/session-survivor/chat_codex_s
 
 - Hybrid chat resume path:
   - old history becomes chat-focused (`user`/`assistant` message text)
-  - compacted row handling keeps the newest checkpoint row, preserves continuity-summary user messages, keeps the 50 newest ordinary user messages in its `replacement_history`, and strips older checkpoint bulk
+  - compacted row handling preserves the newest native checkpoint unchanged, including every user message, summary, encrypted memory item and paired metadata, and strips superseded older checkpoint bulk
   - default anchor behavior avoids duplicated/flooded empty compacted shells
   - default native tail is `1` turn (`--safe-tail-turns`)
 - Fail-loud guardrails:
@@ -547,12 +547,16 @@ assertion failed on this expected invocation noise, not on historical content.
 
 This verifies that removing display completion events did not remove working
 model input in this copied history. It does not certify every other cleanup
-transformation: the profile separately prunes checkpoint user items and trims
-tool state. Static comparison of Vesper's active checkpoint showed60->51
+transformation: at the time, the profile separately pruned checkpoint user items
+and trimmed tool state. Static comparison of Vesper's active checkpoint showed60->51
 replacement items, removing nine ordinary user messages under the documented
 50-message retention policy; its other checkpoint fields and encrypted
 compaction item were unchanged. Do not attribute that independent policy to
 the display bug, or claim that full raw lifetime chat was auto-loaded before it.
+The 50-message policy has since been removed: current chat maintenance preserves
+the newest native checkpoint unchanged, matching OpenAI's instruction not to
+prune the returned compacted window in the
+[compaction guide](https://developers.openai.com/api/docs/guides/compaction).
 
 Provenance remains queued: identify the cleanup commit that discarded canonical
 records/ordinals and the native commit/format transition that made them required

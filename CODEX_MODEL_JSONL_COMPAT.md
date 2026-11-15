@@ -112,13 +112,13 @@ Two dedicated compaction turns were inspected in Codex session `019cc298-733e-76
 - window 9: 103 user-message items plus one encrypted compaction item; 136,164 replacement-history bytes
 - window 10: 129 user-message items plus one encrypted compaction item; 150,873 replacement-history bytes
 
-Both retain the existing six-field compacted payload (`message`, `replacement_history`, and four window fields). `payload.message` is empty; the machine summary is the encrypted compaction item. There are no assistant or developer message rows, and the one-time `model_switch` block is absent. This confirms current `chat_codex_session.py` checkpoint pruning remains compatible with native 5.6 output.
+Both retain the existing six-field compacted payload (`message`, `replacement_history`, and four window fields). `payload.message` is empty; the machine summary is the encrypted compaction item. There are no assistant or developer message rows, and the one-time `model_switch` block is absent. Chat maintenance preserves the newest native checkpoint unchanged.
 
 ## Practical guidance
 
 - For normal live maintenance, keep using `chat_codex_session.py`.
 - Keep `--safe-tail-turns >= 1` (default already does this).
-- Default behavior keeps the newest checkpoint row, preserves continuity-summary user messages, keeps the 50 newest ordinary user messages in its `replacement_history`, and strips older checkpoint bulk.
+- Default behavior preserves the newest checkpoint unchanged, including every retained user message and native memory, and strips superseded older checkpoint bulk. There is no user-message limit.
 - `--normalize-model` in `compact_codex_session.py` is optional and only for explicit model-field cleanup.
 
 ## Caveat

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from chat_codex_session import compact_chat_records, compact_old_turn, is_continuity_summary_text, main, prune_compacted_replacement_history, strip_compacted_replacement_history
+from chat_codex_session import compact_chat_records, compact_old_turn, main, preserve_compacted_replacement_history, strip_compacted_replacement_history
 from compact_codex_session import compact_record
 
 
@@ -48,7 +48,7 @@ def candidate_fixture(root: Path):
     args = SimpleNamespace(
         session=str(source), latest=False, output_root=str(output), max_message_chars=20_000,
         safe_tail_turns=1, max_tool_input_chars=400, max_reasoning_chars=240,
-        keep_replacement_history_user_messages=50, show_summary=True, show_lineage=False,
+        show_summary=True, show_lineage=False,
     )
     public_paths = [
         output / "original/synthetic.jsonl",
@@ -166,42 +166,59 @@ class ChatCodexSessionTest(unittest.TestCase):
         ]
         metadata = [{"marker": i} for i in range(3)]
         row = {"type": "compacted", "payload": {"replacement_history": history, "replacement_history_metadata": metadata}}
-        args = SimpleNamespace(keep_replacement_history_user_messages=1)
-        pruned = prune_compacted_replacement_history(row, args, defaultdict(int))
-        self.assertEqual(pruned["payload"]["replacement_history"], history[1:])
-        self.assertEqual(pruned["payload"]["replacement_history_metadata"], metadata[1:])
+        self.assertIs(preserve_compacted_replacement_history(row), row)
         stripped = strip_compacted_replacement_history(row, defaultdict(int))
         self.assertNotIn("replacement_history", stripped["payload"])
         self.assertNotIn("replacement_history_metadata", stripped["payload"])
         row["payload"]["replacement_history_metadata"] = metadata[:1]
         with self.assertRaises(ValueError):
-            prune_compacted_replacement_history(row, args, defaultdict(int))
+            preserve_compacted_replacement_history(row)
 
-    def test_supported_continuity_summary_labels(self) -> None:
-        for text in ("[Codex]\n\n## Week of Jul 1-7", "[Aster]\n\n## Week of Jul 1-7",
-                     "## Period of Mar 21-May 30", "[Ari]\n\n## Period of Jun 1-30"):
-            self.assertTrue(is_continuity_summary_text(text))
-
-    def test_compacted_checkpoint_is_pruned_only_by_chat_policy(self) -> None:
+    def test_compacted_checkpoint_survives_all_chat_paths(self) -> None:
         history = [
-            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "x" * 500}]}
-            for _ in range(12)
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": f"Question {i}: " + "x" * 500}]}
+            for i in range(60)
         ]
-        anchor = {"type": "compacted", "payload": {"message": "memory", "replacement_history": history}}
-        with tempfile.TemporaryDirectory() as directory:
-            source, _, args, public_paths = candidate_fixture(Path(directory))
-            rows = [json.loads(line) for line in source.read_text().splitlines()]
-            rows.insert(-1, anchor)
-            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
-            run_candidate(args)
-            output = [json.loads(line) for line in public_paths[1].read_text().splitlines()]
-            kept = next(row for row in output if row.get("type") == "compacted")
-            self.assertEqual(len(kept["payload"]["replacement_history"]), 12)
-            self.assertEqual(kept["payload"]["replacement_history"][-1]["content"][0]["text"], "x" * 500)
+        history.extend([
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
+            for text in ("[Aster]\n\n## Week of Jul 1-7", "CONTEXT CHECKPOINT: fictional summary")
+        ])
+        history.extend([
+            {"type": "message", "role": "assistant", "phase": "final_answer",
+             "content": [{"type": "output_text", "text": "Fictional answer"}]},
+            {"type": "compaction", "encrypted_content": "fictional-native-memory"},
+        ])
+        anchor = {"type": "compacted", "payload": {
+            "message": "memory", "replacement_history": history,
+            "replacement_history_metadata": [{"marker": i} for i in range(len(history))],
+            "retained_context": {"future_field": 7},
+        }}
+        for mode in ("legacy", "paginated"):
+            for position in ("header", "old-turn", "safe-tail"):
+                with self.subTest(mode=mode, position=position), tempfile.TemporaryDirectory() as directory:
+                    source, _, args, public_paths = candidate_fixture(Path(directory))
+                    rows = [json.loads(line) for line in source.read_text().splitlines()]
+                    rows.insert({"header": 0, "old-turn": 3, "safe-tail": 7}[position], anchor)
+                    if mode == "paginated":
+                        rows.insert(0, {"type": "session_meta", "payload": {"history_mode": mode}})
+                        for ordinal, row in enumerate(rows):
+                            row["ordinal"] = ordinal
+                    source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                    self.assertEqual(run_candidate(args), 0)
+                    candidate = public_paths[1]
+                    for attempt in range(2):
+                        output = [json.loads(line) for line in candidate.read_text().splitlines()]
+                        kept = next(row for row in output if row.get("type") == "compacted")
+                        self.assertEqual(kept, anchor)
+                        if attempt == 0:
+                            args.session = str(candidate)
+                            args.output_root = str(Path(directory) / "repeated")
+                            self.assertEqual(run_candidate(args), 0)
+                            candidate = Path(args.output_root) / "compacted/synthetic.jsonl"
 
-            call = {"type": "response_item", "payload": {"type": "function_call", "arguments": '{"value":"' + "x" * 500 + '"}'}}
-            compacted = compact_record(call, args, defaultdict(int))
-            json.loads(compacted["payload"]["arguments"])
+        call = {"type": "response_item", "payload": {"type": "function_call", "arguments": '{"value":"' + "x" * 500 + '"}'}}
+        compacted = compact_record(call, args, defaultdict(int))
+        json.loads(compacted["payload"]["arguments"])
 
     def test_failed_build_publishes_nothing_and_can_retry(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
