@@ -8,6 +8,43 @@ It is written for operators using agentic CLI day to day.
 For the source-code-level loader contract, read `CODEX_CLI_SESSION_MEMORY.md`.
 For model-specific JSONL differences, read `CODEX_MODEL_JSONL_COMPAT.md`.
 
+## Native Compaction And Authored Memory
+In one session, 30 authored summaries remained in the saved history, but only
+12 were separately readable in the native checkpoint, one of them shortened.
+
+
+### Interpretation And Limits
+
+Native compaction can change readable working history without deleting its
+source text from disk. That does **not** prove that Codex forgot every fact from
+the older summaries: some may survive in opaque native memory or other context,
+and the original text may still be retrieved through tools. Conversely, valid
+JSONL, successful resume, and text remaining on disk do not establish recall.
+
+Compare three things separately: what is preserved in the file, what the model
+actually receives, and what it correctly recalls or applies. Shortening an old
+summary only in the file may not change current working context when a newer
+checkpoint already supersedes it. This observation does not identify the exact
+native selection policy or establish that Session Survivor caused the selection.
+
+[LongMemEval](https://arxiv.org/html/2410.10813v2) and
+[Context Length Alone Hurts LLM Performance Despite Perfect Retrieval](https://arxiv.org/html/2510.05381v1)
+support testing shorter active input, not selecting a universal word limit.
+[Recursive dialogue-memory research](https://arxiv.org/html/2308.15022v4)
+also finds benefits from summaries alongside factual errors and missing details.
+These studies do not calibrate a cutoff for the observed `gpt-6.1-sol` model.
+[OpenAI's compaction guide](https://developers.openai.com/api/docs/guides/compaction)
+describes opaque native memory and preserving the returned compacted window;
+it does not promise verbatim retention or prescribe our summary length.
+
+Before changing older summaries, classify concrete forgetting examples and
+compare unchanged versus moderately consolidated memory on disposable copies.
+Verify which text actually enters model input. Preserve decisions, their reasons,
+later corrections, and collaboration context; do not judge solely by file size
+or a count of recognizable names. Any real replacement still requires the
+closed-session backup and validation procedure in the runbook. This finding
+does not authorize deleting checkpoint shells or encrypted native memory.
+
 ## Required Cross-Format Validation
 
 **Old sessions working does not establish support for new sessions.** Our

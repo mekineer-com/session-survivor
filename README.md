@@ -15,6 +15,19 @@ Questions and ideas: [Discussions](https://github.com/mekineer-com/session-survi
 See [When to Run Session Survivor](SESSION_SURVIVOR_CADENCE_RESEARCH.md) for
 vendor guidance, research evidence, and the local inspection cadence.
 
+## Saved History Is Not The Same As Working Memory
+
+Preserving conversation in a session file does not mean Codex receives all of it
+on every turn. Native compaction carries forward a smaller context: older
+authored summaries can remain intact in the file without remaining as separate
+readable messages in the latest checkpoint. Some information may survive in
+opaque native memory, whose contents we cannot inspect.
+
+Longer active context can also weaken recall, while further summarization can
+lose useful detail. There is no established ideal summary length. See the
+[measured example and research](CODEX_SESSION_ANALYSIS.md#native-compaction-and-authored-memory)
+before shortening older summaries or treating file size as a measure of memory.
+
 ## Status
 
 This repo is actively used script tooling, not a packaged release.
