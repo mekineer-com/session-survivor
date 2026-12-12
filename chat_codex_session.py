@@ -208,19 +208,20 @@ def turn_boundary_type(obj: dict[str, Any]) -> str:
 
 def user_message_offsets(turn: list[dict[str, Any]]) -> list[int]:
     """Count a prompt and its display event once, even when a turn contains follow-ups."""
-    prompts, display = [], []
+    prompts, display = {}, {}
     for i, row in enumerate(turn):
         match row:
-            case {"type": "event_msg", "payload": {"type": "user_message"}}:
-                display.append(i)
-            case {"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage"}}}:
-                display.append(i)
+            case {"type": "event_msg", "payload": {"type": "user_message"} as event}:
+                display[i] = extract_message_text(event.get("message"))
+            case {"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage"} as item}}:
+                display[i] = extract_message_text(item.get("content"))
             case {"type": "response_item", "payload": {"type": "message", "role": "user", "content": content}}:
-                if not is_bootstrap_noise("user", extract_message_text(content)):
-                    prompts.append(i)
-    if len(prompts) == len(display):
-        return [min(pair) for pair in zip(prompts, display)]
-    return prompts if len(prompts) > len(display) else display
+                prompts[i] = extract_message_text(content)
+    # A pasted setup block is dialogue if Codex displayed it as a prompt.
+    offsets = [i for i, text in prompts.items() if not is_bootstrap_noise("user", text) or text in display.values()]
+    if len(offsets) == len(display):
+        return [min(pair) for pair in zip(offsets, display)]
+    return offsets if len(offsets) > len(display) else list(display)
 
 
 def split_session_objects(

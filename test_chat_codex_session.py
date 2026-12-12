@@ -121,8 +121,13 @@ class ChatCodexSessionTest(unittest.TestCase):
                 rows.append({"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 2}})
                 ask("keep last")
                 rows.pop()  # A correction arrived before the answer, in the same turn.
+                correction = "# AGENTS.md instructions for withdraw correction"
+                display = ({"type": "user_message", "message": correction} if mode == "legacy" else
+                           {"type": "item_completed", "item": {"type": "UserMessage",
+                            "content": [{"type": "text", "text": correction}]}})
                 rows.extend([{"type": "response_item", "payload": {"type": "message", "role": "user",
-                             "content": [{"type": "input_text", "text": "withdraw correction"}]}},
+                             "content": [{"type": "input_text", "text": correction}]}},
+                             {"type": "event_msg", "payload": display},
                              {"type": "event_msg", "payload": {"type": "task_complete",
                               "last_agent_message": "withdraw reply"}}])
                 rows.extend(base[4:])  # A message without a display event.
