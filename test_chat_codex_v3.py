@@ -38,6 +38,26 @@ def fixture(root: Path, days=("2026-05-01", "2026-05-08")):
 
 
 class ChatCodexV3Test(unittest.TestCase):
+    def test_infer_new_year_before_validating_leap_day(self):
+        weeks = parse_weekly_summaries("## Week of Dec 28-Jan 3\n\nA\n## Week of Feb 28-29\n\nB", 2027)
+        self.assertEqual(weeks[-1].end.isoformat(), "2028-02-29")
+
+    def test_rewind_crossing_summary_week_applies_before_export_and_import(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, summary, args = fixture(Path(directory))
+            undo = {"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 2}}
+            rows = (turn("2026-05-01", "removed") + turn("2026-05-08", "also removed") + [undo] +
+                    turn("2026-05-09", "keep") + turn("2026-05-16", "latest"))
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            summary.write_text("## Week of May 8-14, 2026\n\nRemember this.\n")
+            candidate = Path(run(args)["compacted_copy"])
+            self.assertNotIn("removed", candidate.read_text())
+            self.assertEqual([r.text for r in collect_rows(source)],
+                             ["question keep", "answer keep", "question latest", "answer latest"])
+            events = [json.loads(line)["payload"] for line in candidate.read_text().splitlines()]
+            self.assertEqual([e["message"] for e in events if e["type"] == "user_message"],
+                             [collect_rows(candidate)[0].text])
+
     def test_extension_preserves_authored_summaries_with_import_timestamps(self):
         for position, heading in ((p, h) for p in ("header", "turn") for h in (
             "## Period of Apr 1-7, 2026", "##  Period of Apr 1-7, 2026",

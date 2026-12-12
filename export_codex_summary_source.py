@@ -7,8 +7,8 @@ import json
 import pathlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
 
+from chat_codex_session import extract_message_text, split_session_objects
 
 SESSION_ROOT = pathlib.Path.home() / ".codex" / "sessions"
 DEFAULT_OUTPUT_ROOT = pathlib.Path(
@@ -121,23 +121,6 @@ def parse_ts(ts: str) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
-def extract_text(content: Any) -> str:
-    if isinstance(content, str):
-        return content.strip()
-    if not isinstance(content, list):
-        return ""
-    parts: list[str] = []
-    for item in content:
-        if not isinstance(item, dict):
-            continue
-        for key in ("text", "input_text", "output_text"):
-            value = item.get(key)
-            if isinstance(value, str) and value.strip():
-                parts.append(value.strip())
-                break
-    return "\n\n".join(parts).strip()
-
-
 def relative_output_path(path: pathlib.Path) -> pathlib.Path:
     try:
         return path.resolve().relative_to(SESSION_ROOT.resolve())
@@ -147,16 +130,15 @@ def relative_output_path(path: pathlib.Path) -> pathlib.Path:
 
 def collect_rows(source: pathlib.Path) -> list[ChatRow]:
     rows: list[ChatRow] = []
-    turn_id = 0
-    turn_start: datetime | None = None
     with source.open("r", encoding="utf-8") as handle:
-        for line in handle:
-            obj = json.loads(line)
-            if obj.get("type") == "event_msg":
-                if obj.get("payload", {}).get("type") == "task_started":
-                    turn_id += 1
-                    turn_start = parse_ts(str(obj.get("timestamp") or ""))
-                continue
+        # Resolve undos before dating exchanges, without retaining tool outputs.
+        records = (obj for obj in map(json.loads, handle) if obj.get("payload", {}).get("type") in {
+            "task_started", "thread_rolled_back", "user_message", "item_completed", "message"
+        })
+        header, turns, _ = split_session_objects(records, apply_rewinds=True)
+    for turn_id, turn in enumerate([header, *turns]):
+        turn_start = parse_ts(turn[0].get("timestamp")) if turn_id else None
+        for obj in turn:
             if obj.get("type") != "response_item":
                 continue
             payload = obj.get("payload")
@@ -170,7 +152,7 @@ def collect_rows(source: pathlib.Path) -> list[ChatRow]:
             ts = parse_ts(str(obj.get("timestamp") or ""))
             if ts is None:
                 continue
-            text = extract_text(payload.get("content"))
+            text = extract_message_text(payload.get("content"))
             if not text:
                 continue
             phase = str(payload.get("phase") or "")

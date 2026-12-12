@@ -206,26 +206,46 @@ def turn_boundary_type(obj: dict[str, Any]) -> str:
     return ""
 
 
+def rewind_context(content: Any) -> bool:
+    """Codex excludes complete context fragments, not plain headings or open tags."""
+    if isinstance(content, list):
+        return any(rewind_context(_extract_entry_text(part)) for part in content if isinstance(part, dict))
+    text = extract_message_text(content)
+    return any(text.startswith(start) and text.endswith(end) for start, end in (
+        ("# AGENTS.md instructions", "</INSTRUCTIONS>"),
+        ("<environment_context>", "</environment_context>"),
+        ("<user_shell_command>", "</user_shell_command>"),
+        ("<turn_aborted>", "</turn_aborted>"),
+        ("<subagent_notification>", "</subagent_notification>"),
+    ))
+
+
 def user_message_offsets(turn: list[dict[str, Any]]) -> list[int]:
     """Count a prompt and its display event once, even when a turn contains follow-ups."""
-    prompts, display = {}, {}
+    prompts, display = [], []
     for i, row in enumerate(turn):
         match row:
             case {"type": "event_msg", "payload": {"type": "user_message"} as event}:
-                display[i] = extract_message_text(event.get("message"))
+                content = event.get("message")
             case {"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage"} as item}}:
-                display[i] = extract_message_text(item.get("content"))
+                content = item.get("content")
             case {"type": "response_item", "payload": {"type": "message", "role": "user", "content": content}}:
-                prompts[i] = extract_message_text(content)
-    # A pasted setup block is dialogue if Codex displayed it as a prompt.
-    offsets = [i for i, text in prompts.items() if not is_bootstrap_noise("user", text) or text in display.values()]
-    if len(offsets) == len(display):
-        return [min(pair) for pair in zip(offsets, display)]
-    return offsets if len(offsets) > len(display) else list(display)
+                if not rewind_context(content):
+                    prompts.append(i)
+                continue
+            case _:
+                continue
+        if not rewind_context(content):
+            display.append(i)
+    if not display:
+        return prompts
+    if len(display) != len(prompts):
+        raise SystemExit("Ambiguous rewind: prompt and display counts differ. Keep the original session.")
+    return [min(pair) for pair in zip(prompts, display)]
 
 
 def split_session_objects(
-    records: list[dict[str, Any]], *, apply_rewinds: bool
+    records: Iterable[dict[str, Any]], *, apply_rewinds: bool
 ) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]], int]:
     """Resolve counted undos on native turns, before filtering can change what they count."""
     header: list[dict[str, Any]] = []
@@ -673,7 +693,7 @@ def main() -> int:
         for obj in turn:
             if obj.get("type") == "compacted":
                 row = preserve_compacted_replacement_history(obj)
-            elif args.keep_current_span or obj.get("payload", {}).get("type") in {
+            elif args.keep_current_span or obj.get("type") == "turn_context" or obj.get("payload", {}).get("type") in {
                 "reasoning", "user_message", "agent_message", "task_complete"
             }:
                 # Keep encrypted reasoning and literal dialogue, even when it quotes a tool transcript.

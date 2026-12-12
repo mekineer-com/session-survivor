@@ -1005,6 +1005,12 @@ def main() -> int:
     report_path = output_root / "reports" / rel.with_suffix(".report.json")
 
     original_bytes = source.read_bytes()
+    records = [json.loads(line) for line in original_bytes.splitlines()]
+    if args.emit_compacted_spans and any(
+        row.get("type") == "event_msg" and row["payload"].get("type") == "thread_rolled_back"
+        for row in records
+    ):
+        raise SystemExit("Semantic resume does not support rewinds; use chat_codex_session.py.")
     original_copy.parent.mkdir(parents=True, exist_ok=True)
     compacted_copy.parent.mkdir(parents=True, exist_ok=True)
     report_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1026,7 +1032,6 @@ def main() -> int:
         "scratch_artifacts_removed": 0,
     }
 
-    records = [json.loads(line) for line in original_bytes.splitlines()]
     history_mode = codex_history_mode(records)
     if history_mode == "paginated" and args.emit_compacted_spans:
         raise SystemExit("Semantic resume compaction is not supported for paginated histories; use chat_codex_session.py.")

@@ -10,10 +10,11 @@ import re
 import sys
 import uuid
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from artifact_publish import publish_artifacts
+from chat_codex_session import split_session_objects
 from codex_safety import codex_history_mode
 from compact_codex_session import core_format_warnings
 from lineage import build_compaction_manifest, describe_lineage
@@ -204,35 +205,6 @@ def infer_summary_file(source: pathlib.Path) -> pathlib.Path:
     return candidate
 
 
-def turn_boundary_type(obj: dict[str, Any]) -> str:
-    if obj.get("type") != "event_msg":
-        return ""
-    payload = obj.get("payload", {})
-    ptype = payload.get("type", "")
-    if ptype in ("task_started", "task_complete", "turn_aborted"):
-        return ptype
-    return ""
-
-
-def split_session_objects(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
-    header: list[dict[str, Any]] = []
-    turns: list[list[dict[str, Any]]] = []
-    current: list[dict[str, Any]] | None = None
-    for obj in records:
-        if turn_boundary_type(obj) == "task_started":
-            if current is not None:
-                turns.append(current)
-            current = [obj]
-            continue
-        if current is None:
-            header.append(obj)
-        else:
-            current.append(obj)
-    if current is not None:
-        turns.append(current)
-    return header, turns
-
-
 def extract_turn_info(turn: list[dict[str, Any]], fallback_dt: datetime) -> TurnInfo:
     dts: list[datetime] = []
     model_context_window: int | None = None
@@ -354,16 +326,14 @@ def parse_week_range(raw: str, current_year: int, previous_start: date | None) -
     day2 = int(d2_raw) if d2_raw else day1
 
     year = int(year_raw) if year_raw else current_year
+    if year_raw is None and previous_start is not None:
+        # Infer the year before validating Feb 29 against it.
+        tentative = date(year, month1, 1) + timedelta(days=day1 - 1)
+        if (previous_start - tentative).days > 180:
+            year += 1
     start = date(year, month1, day1)
     end_year = year + 1 if month2 < month1 else year
     end = date(end_year, month2, day2)
-
-    if year_raw is None and previous_start is not None:
-        if start < previous_start and (previous_start - start).days > 180:
-            year += 1
-            start = date(year, month1, day1)
-            end_year = year + 1 if month2 < month1 else year
-            end = date(end_year, month2, day2)
     if end < start:
         raise ValueError(f"Invalid week heading range: {raw!r}")
     return start, end, year
@@ -465,6 +435,11 @@ def build_synthetic_week_turn(
             },
         },
         {
+            "timestamp": dt_to_iso_z(start_dt),
+            "type": "event_msg",
+            "payload": {"type": "user_message", "message": summary_markdown},
+        },
+        {
             "timestamp": dt_to_iso_z(end_dt),
             "type": "event_msg",
             "payload": {
@@ -548,7 +523,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if warnings:
         raise SystemExit("Input session format drift: " + " | ".join(warnings))
 
-    header_rows, turns = split_session_objects(records)
+    header_rows, turns, withdrawn = split_session_objects(records, apply_rewinds=True)
     if not turns:
         raise SystemExit("Input session has no task_started turns.")
     safe_tail_turns = min(args.safe_tail_turns, len(turns))
@@ -613,7 +588,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "first_turn_index": first_pos,
                 "last_turn_index": last_pos,
                 "rows_removed": rows_removed,
-                "rows_added": 3,
+                "rows_added": 4,
             }
         )
         week_by_start_position[first_pos] = (week, first_pos, last_pos)
@@ -679,6 +654,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "compacted_lines": compacted_validation["line_count"],
         "manifest_path": None,
         "changes": {
+            "rewound_user_messages_removed": withdrawn,
             "parsed_weeks": len(weeks),
             "inserted_week_summaries": inserted_week_summaries,
             "matched_old_turns": len(matched_positions),
@@ -701,6 +677,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "synthetic_turn_shape": [
                 "event_msg.task_started",
                 "response_item.message(role=user, weekly continuity summary)",
+                "event_msg.user_message",
                 "event_msg.task_complete",
             ],
         },
@@ -733,7 +710,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         manifest["policy"]["summary_file"] = str(summary_file)
         manifest["policy"]["speaker_name"] = args.speaker_name
         manifest["policy"]["safe_tail_turns"] = args.safe_tail_turns
-        manifest["policy"]["synthetic_week_turn_rows"] = 3
+        manifest["policy"]["synthetic_week_turn_rows"] = len(report["policy"]["synthetic_turn_shape"])
         manifest["policy"]["compacted_replacement_history"] = "stripped_to_activate_visible_weekly_summaries"
         manifest_path_value = str(manifest_path)
         report["manifest_path"] = manifest_path_value

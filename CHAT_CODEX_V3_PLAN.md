@@ -44,6 +44,7 @@ Build `chat_codex_v3.py` that consumes `WEEKLY_SUMMARIES.md` directly and prepar
   - insert one synthetic summary turn:
     - `event_msg` `task_started`
     - `response_item` user message containing `[Codex]` + weekly summary markdown
+    - `event_msg` `user_message` for the same summary in visible history
     - `event_msg` `task_complete`
 4. Keep recent safe tail turns structurally native (configurable, default `1`).
 5. Strip `compacted.payload.replacement_history` from the whole v3 output so Codex rebuilds from the visible weekly summaries.

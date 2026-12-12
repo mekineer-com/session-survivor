@@ -308,10 +308,10 @@ The two advanced profiles below are for comparison.
 - strips older old-history `payload.replacement_history` because it is superseded bulk
 - keeps a native safe-compacted recent tail (`--safe-tail-turns`, default `1`)
 - for unfinished work, use `--keep-current-span` instead: only clean turns before the latest native checkpoint turn. Everything from that turn onward stays byte-for-byte intact. A rewind or no usable checkpoint means no reduction.
-- default cleanup applies existing `thread_rolled_back` events before filtering; withdrawn turns remain only in the backup
+- cleanup, summary export and v3 import resolve old counted rewinds before filtering or matching weeks. If display and prompt counts conflict, stop and inspect the original.
 - does not preserve native rewind to older checkpoints; ordinary continuation is the supported path
 - no default message length limit; an explicit `--max-message-chars` truncates older legacy dialogue and refuses over-limit paginated input
-- drops old boundary-event spam from the historical section
+- keeps native turn boundaries except older legacy abort markers
 - keeps old completion boundaries but removes stale error payloads so resume does not rebuild `accumulated-errors.txt`
 - closes old dangling turns so resume does not replay stale interruption banners
 - fails loud on format drift or missing `task_started` turns

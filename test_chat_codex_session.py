@@ -144,7 +144,25 @@ class ChatCodexSessionTest(unittest.TestCase):
                 self.assertNotIn("thread_rolled_back", result)
                 self.assertIn("Reply to keep first", result)
                 self.assertIn("Reply to keep last", result)
+                self.assertIsNone(json.loads(result.splitlines()[-1])["payload"]["last_agent_message"])
                 self.assertEqual(json.loads(paths[2].read_text())["changes"]["rewound_user_messages_removed"], 4)
+
+    def test_rewind_skips_context_even_if_displayed(self):
+        for context in ("<turn_aborted>stopped</turn_aborted>", "<user_shell_command>pwd</user_shell_command>",
+                        "<subagent_notification>done</subagent_notification>",
+                        "# AGENTS.md instructions for example\n<INSTRUCTIONS>example</INSTRUCTIONS>"):
+            with self.subTest(context=context), tempfile.TemporaryDirectory() as directory:
+                source, _, args, paths = candidate_fixture(Path(directory))
+                rows = [json.loads(line) for line in source.read_bytes().splitlines()]
+                rows.insert(-1, {"type": "response_item", "payload": {"type": "message", "role": "user",
+                                 "content": [{"type": "input_text", "text": context}]}})
+                if context.startswith("#"):
+                    rows.insert(-1, {"type": "event_msg", "payload": {"type": "user_message", "message": context}})
+                rows.append({"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 1}})
+                source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                self.assertEqual(run_candidate(args), 0)
+                self.assertNotIn("Question 1", paths[1].read_text())
+                self.assertIn("Answer 0", paths[1].read_text())
 
     def test_chat_tail_does_not_leave_an_empty_reasoning_record(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -153,11 +171,15 @@ class ChatCodexSessionTest(unittest.TestCase):
             reasoning = {"type": "response_item", "payload": {
                 "type": "reasoning", "encrypted_content": "fictional", "summary": []}}
             rows.insert(-2, reasoning)
+            plan = {"type": "turn_context", "payload": {"collaboration_mode": {
+                "mode": "plan", "settings": {"developer_instructions": "planning rules " * 50}}}}
+            rows.insert(-2, plan)
             rows.insert(2, reasoning)
             source.write_text("".join(json.dumps(row) + "\n" for row in rows))
             self.assertEqual(run_candidate(args), 0)
             kept = [json.loads(line) for line in paths[1].read_bytes().splitlines()]
             self.assertEqual([r for r in kept if r["payload"].get("type") == "reasoning"], [reasoning])
+            self.assertIn(plan, kept)
 
     def test_current_span_is_verbatim_or_all_if_no_checkpoint(self) -> None:
         for mode in ("legacy", "paginated"):

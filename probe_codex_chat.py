@@ -230,7 +230,9 @@ def check_resume_input(mode, source, sid):
         client.rpc('thread/resume', {'threadId': sid, 'model': model, 'modelProvider': 'local-probe',
             'cwd': str(ROOT / 'work'), 'approvalPolicy': 'never', 'sandbox': 'read-only'})
         for text in ('PROBE_TOOL', '# AGENTS.md instructions for example\n<INSTRUCTIONS>Fictional paste</INSTRUCTIONS>'):
-            client.rpc('turn/start', {'threadId': sid, 'model': model, 'input': [{'type': 'text', 'text': text}]})
+            client.rpc('turn/start', {'threadId': sid, 'input': [{'type': 'text', 'text': text}],
+                'collaborationMode': {'mode': 'plan', 'settings': {
+                    'model': model, 'reasoning_effort': 'medium', 'developer_instructions': None}}})
             assert client.wait('turn/completed')['params']['turn']['status'] == 'completed'
         view = client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})
     finally:
@@ -371,6 +373,7 @@ try:
             extension_path = extension_store / 'sessions' / paths[0].name
             extension_path.parent.mkdir()
             shutil.copyfile(extension_manifest['artifacts']['compacted_copy'], extension_path)
+            assert new_marker in json.dumps(chat(read_view(extension_store, sid))), 'v3 summary missing from display'
             extension = subprocess.run([CODEX, '-a', 'never', 'exec', '-s', 'read-only',
                 'resume', sid, '--skip-git-repo-check', '--json', 'EXTENSION_PROBE'],
                 env=environment(extension_store), cwd=ROOT / 'work', capture_output=True, text=True, timeout=30)
