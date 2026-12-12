@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 from chat_codex_session import (compact_chat_records, compact_old_turn, compact_record, main,
                                 preserve_compacted_replacement_history, strip_compacted_replacement_history,
-                                user_message_offsets)
+                                split_session_objects, user_message_offsets)
 from export_codex_summary_source import collect_rows
 from codex_safety import recovery_bytes
 
@@ -168,6 +168,28 @@ class ChatCodexSessionTest(unittest.TestCase):
                 self.assertIn("Reply to keep last", result)
                 self.assertIsNone(json.loads(result.splitlines()[-1])["payload"]["last_agent_message"])
                 self.assertEqual(json.loads(paths[2].read_text())["changes"]["rewound_user_messages_removed"], 4)
+
+    def test_rewind_preserves_setup_before_first_prompt_but_trims_later_context(self):
+        start = {"type": "event_msg", "payload": {"type": "task_started"}}
+        undo = {"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 1}}
+        plan = {"type": "turn_context", "payload": {"collaboration_mode": {"mode": "plan"}}}
+
+        def message(text, role="user"):
+            return {"type": "response_item", "payload": {"type": "message", "role": role, "content": text}}
+
+        command = [start, message("<user_shell_command>first</user_shell_command>")]
+        setup = message("initial setup", "developer")
+        for prefix in ([], command):
+            rows = prefix + [start, setup, message("undo me"), undo, start, message("next")]
+            header, turns, _ = split_session_objects(rows, apply_rewinds=True)
+            self.assertEqual(header + sum(turns, []), prefix + [setup, start, message("next")])
+
+        # A missing display event in an untouched turn does not make this cut ambiguous.
+        prior = [start, message("keep"), {"type": "event_msg", "payload": {"type": "user_message", "message": "keep"}},
+                 message("follow-up")]
+        rows = prior + [message("<turn_aborted>stopped</turn_aborted>"), start, plan, message("undo me"), undo]
+        _, turns, _ = split_session_objects(rows, apply_rewinds=True)
+        self.assertEqual(turns, [prior + [plan]])
 
     def test_skill_fragment_is_not_an_extra_prompt(self):
         content = [{"type": "input_text", "text": "invoke"}, {"type": "input_text", "text": "<skill>example</skill>"}]

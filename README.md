@@ -173,7 +173,7 @@ rg -n '"status":"failed"|"type":"error"|429|timeout|task_complete' /path/to/roll
 - `chat_codex_session.py`
   - recommended default for Codex live maintenance
   - Codex hybrid chat extractor for resume: chat-only old history + native safe tail
-  - preserves the newest compacted checkpoint unchanged, including all user messages and native memory, and strips superseded older checkpoint bulk
+  - preserves the newest checkpoint intact, including all user messages and native memory
   - keeps encrypted reasoning in the recent tail; displayed reasoning and tool results can still be trimmed
   - supports `--latest`, `--show-summary`, and `--show-lineage`
 - `chat_codex_v3.py`
@@ -215,8 +215,7 @@ Use [normal chat maintenance](CODEX_SESSION_SURVIVOR_RUNBOOK.md#normal-chat-main
 - keeps native display events and reconstructs missing legacy replay events
 - keeps setup records in the active span so Codex need not resend its tool list
 - keeps old-history compacted rows with readable summary text
-- preserves the newest old-history compacted checkpoint and all native-tail checkpoints unchanged, including messages, native memory and paired metadata; there is no 50-message cut
-- strips older old-history `payload.replacement_history` because it is superseded bulk
+- by default, keeps all checkpoints in the recent tail and the last checkpoint before it intact. Only earlier checkpoints lose their `replacement_history` and paired metadata.
 - keeps a native safe-compacted recent tail (`--safe-tail-turns`, default `1`)
 - for unfinished work, use `--keep-current-span` instead: only clean turns before the latest native checkpoint turn. Everything from that turn onward stays byte-for-byte intact. A rewind or no usable checkpoint means no reduction.
 - cleanup, summary export and v3 import resolve old counted rewinds before filtering or matching weeks. If display and prompt counts conflict, stop and inspect the original.
@@ -257,7 +256,7 @@ Why this flow:
 - `chat_codex_v3.py` preserves continuity by replacing long raw history with week summaries.
 - summary source keeps each native turn together under its UTC start day, including cross-midnight answers.
 - `chat_codex_v3.py` strips compacted `replacement_history` so Codex rebuilds memory from the inserted summaries; the next native compact creates a fresh checkpoint.
-- `chat_codex_session.py` preserves the newest native checkpoint unchanged, strips superseded older checkpoint bulk, and preserves readable compacted messages.
+- `chat_codex_session.py` keeps readable checkpoint summaries and does not prune the newest checkpoint.
 
 Summary policy:
 

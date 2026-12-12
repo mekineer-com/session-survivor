@@ -236,19 +236,21 @@ def rewind_context(content: Any) -> bool:
     ))
 
 
+def prompt_offsets(turn: list[dict[str, Any]]) -> list[int]:
+    return [i for i, row in enumerate(turn)
+            if row.get("type") == "response_item" and row["payload"].get("type") == "message"
+            and row["payload"].get("role") == "user" and not rewind_context(row["payload"].get("content"))]
+
+
 def user_message_offsets(turn: list[dict[str, Any]]) -> list[int]:
     """Count a prompt and its display event once, even when a turn contains follow-ups."""
-    prompts, display = [], []
+    prompts, display = prompt_offsets(turn), []
     for i, row in enumerate(turn):
         match row:
             case {"type": "event_msg", "payload": {"type": "user_message"} as event}:
                 content = event.get("message")
             case {"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage"} as item}}:
                 content = item.get("content")
-            case {"type": "response_item", "payload": {"type": "message", "role": "user", "content": content}}:
-                if not rewind_context(content):
-                    prompts.append(i)
-                continue
             case _:
                 continue
         if not rewind_context(content):
@@ -298,6 +300,7 @@ def split_session_objects(
             if type(count) is not int or count < 1:
                 raise SystemExit("Invalid rewind count; no cleanup candidate written.")
             withdrawn += count
+            at_first_prompt = False
             while count:
                 if not turns:
                     raise SystemExit("Rewind exceeds recorded user turns; no cleanup candidate written.")
@@ -305,9 +308,11 @@ def split_session_objects(
                 offsets = user_message_offsets(turn)
                 if count >= len(offsets):
                     count -= len(offsets)
-                    if not turns and count == 0:
-                        # Initial setup precedes the first prompt, even when every prompt was undone.
-                        header.extend(row for row in turn[:offsets[0]] if row["type"] != "event_msg")
+                    if not count and not any(prompt_offsets(t) for t in turns):
+                        # An initial shell command is a turn, but not a counted prompt.
+                        at_first_prompt = True
+                        prior = turns[-1] if turns else header
+                        prior.extend(row for row in turn[:offsets[0]] if row["type"] != "event_msg")
                     continue
                 # The undo stops mid-turn. Keep its earlier messages but not the withdrawn answer.
                 kept = turn[:offsets[-count]]
@@ -317,7 +322,8 @@ def split_session_objects(
                         break
                 turns.append(kept)
                 break
-            trim_rewind_context(turns)
+            if not at_first_prompt:
+                trim_rewind_context(turns)
             continue
         if event.get("type") == "task_started":
             turns.append([])

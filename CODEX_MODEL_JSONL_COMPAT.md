@@ -196,7 +196,7 @@ Both retain the existing six-field compacted payload (`message`, `replacement_hi
 
 - For normal live maintenance, keep using `chat_codex_session.py`.
 - Keep `--safe-tail-turns >= 1` (default already does this).
-- Default behavior preserves the newest checkpoint unchanged, including every retained user message and native memory, and strips superseded older checkpoint bulk. There is no user-message limit.
+- Default cleanup preserves all checkpoints in the recent tail and the last one before it unchanged. There is no user-message limit.
 
 ## Caveat
 

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from unittest import TestCase
 
 from chat_codex_v3 import strip_compacted_replacement_history
 from codex_safety import display_index_id, recovery_bytes
@@ -319,25 +320,18 @@ def check_linked_history(store, sid, neighbor):
     leaf = Path(view['thread']['path'])
     parents = {p: p.read_bytes() for p in (store / 'sessions').rglob(f'*{sid}*.jsonl') if p != leaf}
     assert len(parents) == 2
+    refuses = TestCase().assertRaisesRegex
     for path in [*parents, leaf]:
-        try:
+        with refuses(SystemExit, 'referenced|linked'):
             collect_rows(path)
-        except SystemExit as error:
-            assert 'referenced' in str(error) or 'linked' in str(error)
-        else:
-            raise AssertionError('export accepted a partial linked conversation')
     for i, path in enumerate(parents):
         outcome = subprocess.run([sys.executable, str(REPO / 'chat_codex_session.py'), str(path),
             '--output-root', str(ROOT / f'parent-{i}')], env=environment(store), capture_output=True, text=True)
         assert outcome.returncode and 'referenced' in outcome.stderr, 'accepted a linked parent'
     candidate = profile(leaf, 'leaf')
     original = leaf.read_bytes()
-    try:
+    with refuses(SystemExit, 'detached'):
         display_index_id(candidate)
-    except SystemExit as error:
-        assert 'detached' in str(error)
-    else:
-        raise AssertionError('detached linked candidate accepted')
     assert json.loads(candidate.read_bytes().splitlines()[0]) == json.loads(original.splitlines()[0])
     assert candidate.stat().st_size < len(original)
     manifest = json.loads(next((ROOT / 'leaf/manifests').rglob('*.manifest.json')).read_text())
@@ -348,15 +342,29 @@ def check_linked_history(store, sid, neighbor):
     assert chat(read_view(store, sid), ids=True) == chat(view, ids=True)
     check_recovery(store, sid, neighbor, 'leaf')
     assert all(p.read_bytes() == before for p, before in parents.items())
+
+    # Break only the disposable store, after the positive recovery check.
+    stale = leaf.with_name('rollout-stale-' + leaf.name)
+    shutil.copyfile(leaf, stale)
+    with refuses(SystemExit, 'Not the current file'):
+        display_index_id(stale)
+    stale.unlink()
+    base = json.loads(original.splitlines()[0])['payload']['history_base']
+    parent = next(p for p in parents if p.stem.endswith(base['thread_id']))
+    parent.write_bytes(parents[parent][:base['end_byte_offset'] - 1])
+    with refuses(SystemExit, 'incomplete'):
+        display_index_id(leaf)
+    parent.write_bytes(parents[parent])
+
     reset_display_index(store, sid)
     shutil.copyfile(candidate, leaf)
     assert recovery_bytes(manifest) == original, 'staging recovery should not require a display cache'
-    try:
+    with refuses(SystemExit, 'Display index changed'):
         recovery_bytes(dict(manifest, policy=dict(manifest['policy'], display_index_id=sid)))
-    except SystemExit as error:
-        assert 'Display index changed' in str(error)
-    else:
-        raise AssertionError('wrong recovery target accepted')
+    with leaf.open('ab') as output:
+        output.write(original.splitlines(keepends=True)[-1])
+    with refuses(SystemExit, 'overlap'):
+        recovery_bytes(manifest)
     outcome = subprocess.run([sys.executable, str(REPO / 'chat_codex_session.py'), str(leaf),
         '--output-root', str(ROOT / 'missing-base')], env=environment(store), capture_output=True, text=True)
     assert outcome.returncode and 'incomplete' in outcome.stderr

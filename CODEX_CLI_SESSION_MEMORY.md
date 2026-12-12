@@ -179,7 +179,7 @@ Default should stay:
 - recent native tail stays native
 - readable compacted summaries stay
 - the newest native checkpoint stays intact, including its full replacement history
-- older `replacement_history` bulk is stripped
+- default cleanup retains the last checkpoint before the recent tail and strips replacement history from earlier ones
 - compacted rows from clean structure are preserved unless proven to be duplicated flood artifacts
 - `safe_tail_turns=1`
 

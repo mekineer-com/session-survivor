@@ -174,7 +174,7 @@ In [chat_codex_session.py](/home/marcos/apps-codex/session-survivor/chat_codex_s
 
 - Hybrid chat resume path:
   - old history becomes chat-focused (`user`/`assistant` message text)
-  - compacted row handling preserves the newest native checkpoint unchanged, including every user message, summary, encrypted memory item and paired metadata, and strips superseded older checkpoint bulk
+  - default cleanup preserves all checkpoints in the recent tail and the last checkpoint before it, including paired metadata
   - default anchor behavior avoids duplicated/flooded empty compacted shells
   - default native tail is `1` turn (`--safe-tail-turns`)
 - Fail-loud guardrails:
