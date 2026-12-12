@@ -203,10 +203,26 @@ In [chat_codex_v3.py](/home/marcos/apps-codex/session-survivor/chat_codex_v3.py)
   - strips all compacted `replacement_history` fields so Codex rebuilds from visible summary rows
   - keeps compacted row shells/messages and lets the next native compact create a fresh checkpoint
 
+## Resume timing (Aster, 2026-12-12)
+
+Codex 0.177.3 app-server, local stub, fictional 401-prompt threads with
+166 MB mostly in old tool results. Seconds to read the whole conversation /
+finish a fresh tool round trip, including startup. Single runs, not thresholds.
+
+| Format and index | Original | Default cleanup | Keep current span |
+|---|---:|---:|---:|
+| Legacy, fresh | 2.96 / 3.14 | 0.56 / 0.74 | 1.74 / 1.97 |
+| Legacy, cached | 1.44 / 1.63 | 0.28 / 0.46 | 0.31 / 0.52 |
+| Paginated, fresh | 2.30 / 2.53 | 1.32 / 1.54 | 1.44 / 1.64 |
+| Paginated, cached | 0.51 / 0.71 | 0.51 / 0.72 | 0.52 / 0.74 |
+
+Both originals resumed. Both cleanup modes kept the displayed conversation
+in about 1.2 MB legacy or 1.4 MB paginated. Size alone did not explain a long
+startup, and cleaning an already indexed paginated thread saved no time here.
+
 ## Operator Guidance
 
-- Start with `safe` for live swaps.
-- Use `resume` or `chat-resume-hybrid-safe-tail` only when you need deeper cleanup.
+- Follow [normal chat maintenance](CODEX_SESSION_SURVIVOR_RUNBOOK.md#normal-chat-maintenance). The separate `safe` profile can leave incomplete reasoning records.
 - For profile comparison, always freeze once and run all profiles from that frozen file.
 - Keep destructive rewrites opt-in so forensics stay intact by default.
 

@@ -82,9 +82,14 @@ reasoning can recover a removed tool result. No personal sessions were used.
 **After the fix:** Both the default (retain tail reasoning) and
 `--keep-current-span` passed the unrelated live tool task in both formats
 after two cleanup passes. The span option matched the untouched normalized
-input in the six loopback comparisons above. Default cleanup can still repeat
-tool definitions. These checks cover the chat command, not the separate
+input in the six loopback comparisons above. These checks cover the chat command, not the separate
 `safe` profile or v3 import.
+
+**Setup fix (Aster, December 12):** Default cleanup now keeps setup records
+from the latest usable checkpoint turn. On 0.177.3 the resumed input equaled
+the original minus one old tool exchange in all eight loopback controls:
+legacy/paginated, with/without compaction, staying on 6.2/switching to 6.3.
+This includes the model-switch instructions, without a duplicate tool list.
 
 ## `gpt-6-astra` / Codex CLI `0.153.3`
 

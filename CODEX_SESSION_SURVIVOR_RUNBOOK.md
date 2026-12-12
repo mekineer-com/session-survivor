@@ -16,7 +16,8 @@ may look standalone; check for references from active and archived rollouts.
 
 - **Moving on to a different task:** the default keeps the last turn's encrypted
   reasoning. Even in that turn it can shorten displayed reasoning and replace
-  plain-text tool results with placeholders. Setup may repeat on resume.
+  plain-text tool results with placeholders. The active span keeps its setup
+  records so Codex can tell which tools and instructions it already sent.
   Older counted rewinds are applied before filtering. The candidate omits
   the withdrawn turns and undo markers; the original backup keeps both.
 - **Continuing unfinished work:** add `--keep-current-span` to step 3. It preserves
@@ -116,8 +117,9 @@ If you compare runs from different live moments, the session changed under you a
 
 ### `safe`
 
-Use this first.
-It is the least risky live swap candidate.
+Comparison only. Despite the name, this profile can leave incomplete
+reasoning records that prevent the next tool round trip. Use normal chat
+maintenance above instead.
 
 What it does:
 
@@ -214,4 +216,4 @@ the chosen profile's candidate path. Roll back from that run's `original/` copy.
 
 - If a report path is unexpected, trust the printed `*_report=` lines from the wrapper output.
 - If `resume` artifacts are basename-only paths, that is expected when source is a frozen snapshot outside `~/.codex/sessions`.
-- If chat compaction aborts with format drift/no turns, use `safe` first and inspect warnings.
+- If chat compaction aborts with format drift/no turns, keep the original and investigate the format.

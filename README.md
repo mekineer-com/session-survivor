@@ -280,13 +280,10 @@ Layout notes:
 
 ### Codex
 
-Use this order:
+Use [normal chat maintenance](CODEX_SESSION_SURVIVOR_RUNBOOK.md#normal-chat-maintenance).
+The two advanced profiles below are for comparison.
 
-1. `safe` first (lowest risk).
-2. `resume` if you need stronger compaction.
-3. `chat-resume-hybrid-safe-tail` when old non-chat history is the main source of context rot.
-
-`safe` (first live-swap candidate):
+`safe` (can leave incomplete reasoning records that break the next tool call):
 
 - keeps normal turn structure
 - keeps chat messages as-is
@@ -303,8 +300,9 @@ Use this order:
 
 `chat-resume-hybrid-safe-tail` (`chat_codex_session.py`):
 
-- old history becomes chat-focused (`user`/`assistant` text)
-- emits one user/final-assistant replay pair per old turn for current Codex TUI history
+- preserves user and assistant messages, including attachments; summary export is text only
+- keeps native display events and reconstructs missing legacy replay events
+- keeps setup records in the active span so Codex need not resend its tool list
 - keeps old-history compacted rows with readable summary text
 - preserves the newest old-history compacted checkpoint and all native-tail checkpoints unchanged, including messages, native memory and paired metadata; there is no 50-message cut
 - strips older old-history `payload.replacement_history` because it is superseded bulk
@@ -312,7 +310,7 @@ Use this order:
 - for unfinished work, use `--keep-current-span` instead: only clean turns before the latest native checkpoint turn. Everything from that turn onward stays byte-for-byte intact. A rewind or no usable checkpoint means no reduction.
 - default cleanup applies existing `thread_rolled_back` events before filtering; withdrawn turns remain only in the backup
 - does not preserve native rewind to older checkpoints; ordinary continuation is the supported path
-- max chat message cap defaults to `--max-message-chars 20000` (to avoid truncating weekly-summary blocks)
+- no default message length limit; an explicit `--max-message-chars` truncates older legacy dialogue and refuses over-limit paginated input
 - drops old boundary-event spam from the historical section
 - keeps old completion boundaries but removes stale error payloads so resume does not rebuild `accumulated-errors.txt`
 - closes old dangling turns so resume does not replay stale interruption banners
@@ -339,7 +337,7 @@ Pre-boundary guard:
 1. Build weekly-summary candidate:
    - `python3 chat_codex_v3.py /path/to/live-rollout.jsonl --summary-file /path/to/WEEKLY_SUMMARIES.md --safe-tail-turns 1 --show-summary`
 2. Optional second pass to reduce structure overhead:
-   - `python3 chat_codex_session.py /path/to/chat_codex_v3_output.jsonl --max-message-chars 20000 --show-summary`
+   - `python3 chat_codex_session.py /path/to/chat_codex_v3_output.jsonl --show-summary`
 3. Verify before swap:
    - `messages_truncated` is `0`
    - summary rows are present (for example, `rg '^## Week of ' ...`)
@@ -388,7 +386,7 @@ Codex guardrails in `compact_codex_session.py`:
 Codex AGENTS handling:
 
 - no AGENTS refresh/injection from disk during compaction
-- historical AGENTS copies are compacted away; a fresh AGENTS block is naturally reintroduced on later live turns
+- chat cleanup preserves instructions stored as user messages; a pasted example can look identical
 
 Runtime note:
 
@@ -519,12 +517,14 @@ visible history separately. The
 also covers native compaction, repeated cleanup and fresh-store restoration.
 These are contributor requirements, not a claim of completed format coverage.
 
-Run unit tests with `python3 -m unittest discover -p 'test*.py'`. The opt-in
-`python3 probe_codex_chat.py` generates both formats with the installed native
+Run `python3 -B -m unittest discover && python3 -B probe_codex_chat.py` for the offline Codex checks.
+The probe generates both formats with the installed native
 CLI against a loopback Responses stub (no account or model quota). It covers
 two native compactions, interrupted/failed turns, repeated cleanup, active model
 records, complete app-server display history, fresh and cached stores, a stale-
 index negative control, unrelated-thread preservation and headless continuation.
+It compares the complete resumed input after a model switch and exercises
+a local tool round trip on untouched, default and full-span copies.
 Temporary fixtures are removed afterward. This checks native display data, not
 pixel-level terminal rendering.
 

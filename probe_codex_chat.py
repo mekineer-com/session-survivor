@@ -44,7 +44,9 @@ class Handler(BaseHTTPRequestHandler):
         if last_user == 'PROBE_ABORT':
             abort_seen.set()
             abort_release.wait(timeout=15)
-        if last_user == 'PROBE_FAIL':
+        stripped = any(item.get('type') == 'reasoning' and not item.get('encrypted_content')
+                       for item in request.get('input', []))
+        if last_user == 'PROBE_FAIL' or stripped:
             data = b'{"error":{"type":"invalid_request_error","message":"Fictional failed-turn control"}}'
             self.send_response(400)
             self.send_header('Content-Type', 'application/json')
@@ -65,6 +67,18 @@ class Handler(BaseHTTPRequestHandler):
             {'type': 'response.completed', 'response': {'id': f'resp_{number}', 'status': 'completed', 'output': [item],
                 'usage': {'input_tokens': 100, 'output_tokens': 20, 'total_tokens': 120}}},
         ]
+        if last_user.startswith('# AGENTS.md instructions for example'):
+            reasoning = {'id': f'rs_{number}', 'type': 'reasoning', 'encrypted_content': 'fictional', 'summary': []}
+            events.insert(-1, {'type': 'response.output_item.done', 'output_index': 1, 'item': reasoning})
+            events[-1]['response']['output'].append(reasoning)
+        if last_user == 'PROBE_TOOL' and request['input'][-1]['type'] != 'function_call_output':
+            call = {'type': 'function_call', 'name': 'exec_command', 'id': f'fc_{number}',
+                    'call_id': f'call_{number}', 'arguments': json.dumps({'cmd': 'printf NATIVE_42', 'login': False})}
+            events[1:4] = [
+                {'type': 'response.output_item.added', 'output_index': 0, 'item': dict(call, arguments='')},
+                {'type': 'response.output_item.done', 'output_index': 0, 'item': call},
+            ]
+            events[-1]['response']['output'] = [call]
         data = ''.join('data: ' + json.dumps(event) + '\n\n' for event in events).encode()
         self.send_response(200)
         self.send_header('Content-Type', 'text/event-stream')
@@ -158,10 +172,10 @@ class Client:
         self.log.close()
 
 
-def profile(source, label):
+def profile(source, label, *args):
     output = ROOT / label
     result = subprocess.run([sys.executable, str(REPO / 'chat_codex_session.py'), str(source),
-                             '--output-root', str(output), '--show-summary'],
+                             '--output-root', str(output), '--show-summary', *args],
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     manifest = json.loads(next((output / 'manifests').rglob('*.manifest.json')).read_text())
@@ -204,6 +218,49 @@ def reset_display_index(store, sid):
             assert db.execute(f'SELECT * FROM {table} WHERE thread_id != ?', (sid,)).fetchall() == others[table]
 
 
+def check_resume_input(mode, source, sid):
+    """Compare a model switch and tool round trip against the untouched thread."""
+    store = setup(mode + '-switch')
+    path = store / 'sessions' / source.name
+    path.parent.mkdir()
+    shutil.copyfile(source, path)
+    client = Client(store)
+    model = 'gpt-6.3-astra'
+    try:
+        client.rpc('thread/resume', {'threadId': sid, 'model': model, 'modelProvider': 'local-probe',
+            'cwd': str(ROOT / 'work'), 'approvalPolicy': 'never', 'sandbox': 'read-only'})
+        for text in ('PROBE_TOOL', '# AGENTS.md instructions for example\n<INSTRUCTIONS>Fictional paste</INSTRUCTIONS>'):
+            client.rpc('turn/start', {'threadId': sid, 'model': model, 'input': [{'type': 'text', 'text': text}]})
+            assert client.wait('turn/completed')['params']['turn']['status'] == 'completed'
+        view = client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})
+    finally:
+        client.close()
+    for label, candidate in [('original', path), ('span', profile(path, mode + '-span', '--keep-current-span')),
+                             ('default', profile(path, mode + '-default'))]:
+        target = setup(mode + '-resume-' + label)
+        dest = target / 'sessions' / path.name
+        dest.parent.mkdir()
+        shutil.copyfile(candidate, dest)
+        assert chat(read_view(target, sid)) == chat(view), (mode, label, 'display changed')
+        before = len(requests)
+        subprocess.run([CODEX, '-m', model, '-a', 'never', 'exec', '-s', 'read-only', 'resume', sid,
+            '--skip-git-repo-check', '--json', 'PROBE_TOOL'], env=environment(target), cwd=ROOT / 'work',
+            capture_output=True, check=True, timeout=30)
+        assert len(requests) == before + 2 and 'NATIVE_42' in requests[-1]['input'][-1]['output']
+        wire = json.loads(json.dumps(requests[before]['input']).replace(str(target.parent), 'STUB_HOME'))
+        for item in wire:
+            if item.get('type') == 'message':
+                item.pop('id', None)
+        if label == 'original':
+            baseline = wire
+            assert any(item.get('type') == 'function_call_output' for item in baseline)
+            assert any(item.get('type') == 'reasoning' for item in baseline)
+        expected = baseline if label != 'default' else [item for item in baseline
+                   if item['type'] not in ('function_call', 'function_call_output')]
+        print(mode, label, candidate.stat().st_size, 'file bytes,', len(json.dumps(wire)), 'input bytes', flush=True)
+        assert wire == expected, (mode, label, 'resumed input changed')
+
+
 def model_records(path):
     rows = [json.loads(line) for line in path.read_bytes().splitlines()]
     start = max(i for i, row in enumerate(rows) if row.get('type') == 'compacted')
@@ -211,6 +268,7 @@ def model_records(path):
 
 
 try:
+    print(subprocess.check_output([CODEX, '--version'], text=True).strip(), flush=True)
     for mode in ('legacy', 'paginated'):
         store = setup(mode)
         client = Client(store)
@@ -218,7 +276,7 @@ try:
             response = client.rpc('thread/start', {'model': 'gpt-6.1-sol', 'modelProvider': 'local-probe',
                 'cwd': str(ROOT / 'work'), 'approvalPolicy': 'never', 'sandbox': 'read-only', 'historyMode': mode})
             sid = response['thread']['id']
-            for text in ('PROBE_ONE', 'PROBE_TWO'):
+            for text in ('{"agent_id":"PROBE_ONE"}', '# AGENTS.md instructions for PROBE_TWO'):
                 client.rpc('turn/start', {'threadId': sid, 'input': [{'type': 'text', 'text': text}]})
                 client.wait('turn/completed')
             abort_seen.clear()
@@ -256,6 +314,7 @@ try:
         print(mode, 'native_mode=', rows[0]['payload'].get('history_mode'),
               'compactions=', sum(row.get('type') == 'compacted' for row in rows), flush=True)
         original_model = model_records(paths[0])
+        check_resume_input(mode, paths[0], sid)
         candidate = profile(paths[0], mode + '-cleaned')
         repeat = profile(candidate, mode + '-repeated')
         assert candidate.read_bytes() == repeat.read_bytes(), 'cleanup is not idempotent'

@@ -15,6 +15,7 @@ from unittest.mock import patch
 
 from chat_codex_session import compact_chat_records, compact_old_turn, main, preserve_compacted_replacement_history, strip_compacted_replacement_history
 from compact_codex_session import compact_record
+from export_codex_summary_source import collect_rows
 
 
 def candidate_fixture(root: Path):
@@ -68,6 +69,31 @@ def run_candidate(args) -> int:
 
 
 class ChatCodexSessionTest(unittest.TestCase):
+    def test_old_dialogue_survives_for_display_and_summary_export(self) -> None:
+        for mode in ("legacy", "paginated"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                source, output, _, paths = candidate_fixture(Path(directory))
+                rows = [json.loads(line) for line in source.read_bytes().splitlines()]
+                prompt = '{"agent_id":"a pasted example"}'
+                rows[1]["payload"]["content"] = [
+                    {"type": "input_text", "text": prompt}, {"type": "input_image", "image_url": "fictional"}]
+                rows[2]["payload"]["content"][0]["text"] = "answer " * 3000
+                event = ({"type": "user_message", "message": prompt} if mode == "legacy" else {
+                    "type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": prompt}]}})
+                rows.insert(2, {"type": "event_msg", "payload": event})
+                rows.insert(0, {"type": "session_meta", "payload": {"history_mode": mode}})
+                for i, row in enumerate(rows):
+                    row["timestamp"] = f"2026-12-01T00:00:{i:02}Z"
+                    if mode == "paginated":
+                        row["ordinal"] = i
+                source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                with patch.object(sys, "argv", ["chat", str(source), "--output-root", str(output)]), redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(), 0)
+                result = [json.loads(line) for line in paths[1].read_bytes().splitlines()]
+                self.assertIn(rows[2], result)
+                self.assertIn(rows[3], result)
+                self.assertEqual(collect_rows(paths[1]), collect_rows(source))
+
     def test_rewind_removes_only_withdrawn_turns_before_filtering(self) -> None:
         for mode in ("legacy", "paginated"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
@@ -162,6 +188,7 @@ class ChatCodexSessionTest(unittest.TestCase):
                         self.assertNotIn(b'"prior"', result)
                     else:
                         self.assertEqual(result, source.read_bytes())
+                        self.assertFalse(json.loads(paths[3].read_text())["policy"]["display_index_reset_required_after_swap"])
                     self.assertTrue(json.loads(paths[3].read_text())["policy"]["keep_current_span"])
 
     def test_paginated_chat_preserves_native_events_and_ordinals(self) -> None:
