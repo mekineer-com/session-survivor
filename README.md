@@ -8,7 +8,7 @@ Unlike project-memory tools that brief a new agent, it keeps the same CLI sessio
 
 Coding CLIs accumulate more than conversation: old tool outputs, reasoning and thinking blobs, metadata, compaction checkpoints, and file snapshots. Session Survivor trims that bulk while preserving useful dialogue and recent native state. For older history, it can also use LLM-written summaries.
 
-It produces smaller, native-format session candidates for Codex, Claude Code, Grok Build, and Gemini. Close the session, keep the original, and validate a candidate before using it.
+It produces smaller, native-format session candidates for Codex, Claude Code, and Grok Build. Close the session, keep the original, and validate a candidate before using it.
 
 Questions and ideas: [Discussions](https://github.com/mekineer-com/session-survivor/discussions). Bugs: [Issues](https://github.com/mekineer-com/session-survivor/issues).
 
@@ -36,23 +36,13 @@ This repo is actively used script tooling, not a packaged release.
 histories. Do not clean linked rollout files individually. Paginated candidates require a
 [per-thread display-index reset after replacement](CODEX_SESSION_SURVIVOR_RUNBOOK.md#paginated-display-index).
 Older damaged files need verified-backup repair; rerunning cleanup cannot invent
-discarded records. Weekly-summary import and advanced semantic `resume` remain
-legacy-only and refuse paginated input rather than silently corrupting its format.
-
-Default operator path:
-
-- use `chat_*` scripts first for live session maintenance
-- treat `compact_*` scripts as legacy/advanced or internal support tooling
+discarded records. Weekly-summary import is legacy-only.
 
 Current support:
 
 - Grok Build session directories (format v1, tested through 1.0.30)
   - `chat_grok_session.py`: verbatim old dialogue plus a native recent turn
   - offline backup/candidate only; see rewind limitation below
-- Codex JSONL
-  - `safe`
-  - `resume`
-  - `--show-lineage`
 - Claude JSONL
   - `safe`
   - `chat-resume`
@@ -62,11 +52,6 @@ Current support:
   - `chat-v3-weekly-summary` (LLM-authored summaries only)
   - `--show-summary`
   - `--show-lineage`
-- Gemini JSON
-  - `safe`
-  - `--show-summary`
-  - `--show-lineage`
-
 Current non-goals:
 
 - fully automated swap/rollback
@@ -169,34 +154,10 @@ Grok normalizes custom summary rows to `synthetic_reason=unknown` on resume, so
 maintenance recognizes the stable provenance sentence as well as the original
 field. The localhost probe verifies summary loading and repeated maintenance.
 
-Codex `safe` + `resume` profile reproduction (advanced):
-
-```sh
-./reproduce_codex_session_profiles.sh --latest
-```
-
 Claude `safe` profile reproduction (advanced):
 
 ```sh
 ./reproduce_claude_safe.sh /path/to/closed-claude-session.jsonl
-```
-
-Inspect lineage/provenance for a compacted file:
-
-```sh
-python3 compact_codex_session.py --show-lineage /path/to/session.jsonl
-```
-
-Run one-off compaction directly:
-
-```sh
-python3 compact_codex_session.py --profile safe /path/to/codex.jsonl
-python3 compact_codex_session.py --profile resume /path/to/codex.jsonl
-python3 chat_codex_session.py --latest --show-summary
-python3 chat_codex_v3.py --latest --summary-file /path/to/WEEKLY_SUMMARIES.md --show-summary
-python3 compact_claude_session.py /path/to/claude.jsonl
-python3 chat_claude_session.py /path/to/claude.jsonl
-python3 compact_gemini_session.py /path/to/gemini-session.json
 ```
 
 Safe forensics workflow (Codex stuck / context-rot investigation):
@@ -211,27 +172,12 @@ tail -n 200 /path/to/rollout-*.jsonl.freeze | jq -r '.timestamp+" | "+.type'
 # 3) Error scan (avoid huge raw dumps)
 rg -n '"status":"failed"|"type":"error"|429|timeout|task_complete' /path/to/rollout-*.jsonl.freeze
 
-# 4) Compact from the frozen snapshot (safe keeps chat content intact)
-python3 compact_codex_session.py --profile safe /path/to/rollout-*.jsonl.freeze
-# Optional aggressive path:
-# python3 compact_codex_session.py --profile resume /path/to/rollout-*.jsonl.freeze
+# 4) Prepare a candidate from the frozen snapshot
+python3 chat_codex_session.py /path/to/rollout-*.jsonl.freeze --show-summary
 ```
-
-Session markers:
-
-- Codex: when `CODEX_THREAD_ID` is present, `compact_codex_session.py` appends a marker line to `~/.codex/session-survivor/thread-markers.jsonl`.
-- Gemini: `compact_gemini_session.py` appends markers to `~/.gemini/session-survivor/thread-markers.jsonl`.
-- Marker writes are de-duped by `{session_or_thread_id}:{source_sha256}:{profile}`.
-- Marker-producing reports include `thread_marker_path`.
-- In `resume` profile, synthetic compacted turn IDs are deterministic for same input/options.
-- Report compatibility alias: top-level `profile` is emitted (mirrors `policy.profile`).
-- Format-drift warnings: when core Codex record shapes are missing, warnings are emitted to stderr and included as `warnings[]` in the report.
 
 ## What each script does
 
-- `compact_codex_session.py`
-  - legacy/advanced Codex compactor
-  - supports `safe`, `resume`, and `--show-lineage`
 - `chat_codex_session.py`
   - recommended default for Codex live maintenance
   - Codex hybrid chat extractor for resume: chat-only old history + native safe tail
@@ -254,15 +200,10 @@ Session markers:
   - aggressive Claude chat-only compactor intended for `/resume`
   - emits dialogue (`user`/`assistant` text) plus minimal resume-discovery metadata
   - single behavior (`claude-chat-resume`), plus `--show-summary`
-- `compact_gemini_session.py`
-  - legacy/advanced conservative Gemini compactor
-  - currently `safe` only, plus `--show-summary` and `--show-lineage`
 - `codex_safety.py`
-  - depth guard and model switch detection helpers for Codex compactor
+  - checks Codex history mode and record format
 - `lineage.py`
   - provenance and parent/child session lineage helpers
-- `reproduce_codex_session_profiles.sh`
-  - runs `safe`, then `resume` from the same frozen snapshot, plus `chat-resume-hybrid-safe-tail` from source
 - `reproduce_claude_safe.sh`
   - runs Claude `safe` against an explicitly selected closed session
 
@@ -281,22 +222,6 @@ Layout notes:
 ### Codex
 
 Use [normal chat maintenance](CODEX_SESSION_SURVIVOR_RUNBOOK.md#normal-chat-maintenance).
-The two advanced profiles below are for comparison.
-
-`safe` (can leave incomplete reasoning records that break the next tool call):
-
-- keeps normal turn structure
-- keeps chat messages as-is
-- preserves existing native checkpoints unchanged; there is no eight-item cut
-- trims heavy payloads (reasoning blobs, large tool output/input)
-- compacts repeated AGENTS/scratch text in metadata and synthetic paths
-
-`resume` (more aggressive):
-
-- keeps recent turns native
-- compresses older turns into one compacted checkpoint span
-- keeps bounded `replacement_history`
-- writes report/manifest metadata for auditing
 
 `chat-resume-hybrid-safe-tail` (`chat_codex_session.py`):
 
@@ -310,7 +235,6 @@ The two advanced profiles below are for comparison.
 - for unfinished work, use `--keep-current-span` instead: only clean turns before the latest native checkpoint turn. Everything from that turn onward stays byte-for-byte intact. A rewind or no usable checkpoint means no reduction.
 - cleanup, summary export and v3 import resolve old counted rewinds before filtering or matching weeks. If display and prompt counts conflict, stop and inspect the original.
 - does not preserve native rewind to older checkpoints; ordinary continuation is the supported path
-- no default message length limit; an explicit `--max-message-chars` truncates older legacy dialogue and refuses over-limit paginated input
 - keeps native turn boundaries except older legacy abort markers
 - keeps old completion boundaries but removes stale error payloads so resume does not rebuild `accumulated-errors.txt`
 - closes old dangling turns so resume does not replay stale interruption banners
@@ -323,7 +247,6 @@ The two advanced profiles below are for comparison.
 - usage:
   - `python3 chat_codex_session.py --latest --show-summary`
   - `python3 chat_codex_session.py /path/to/rollout.jsonl`
-  - `python3 chat_codex_session.py /path/to/rollout.jsonl --max-message-chars 20000`
   - `python3 chat_codex_session.py /path/to/rollout.jsonl --safe-tail-turns 8`
 
 Pre-boundary guard:
@@ -339,7 +262,6 @@ Pre-boundary guard:
 2. Optional second pass to reduce structure overhead:
    - `python3 chat_codex_session.py /path/to/chat_codex_v3_output.jsonl --show-summary`
 3. Verify before swap:
-   - `messages_truncated` is `0`
    - summary rows are present (for example, `rg '^## Week of ' ...`)
    - report `original_sha256` matches the current live file hash
 4. Swap only after hash match and JSON validation.
@@ -376,12 +298,6 @@ Extending summaries after an old v3 run:
 6. Validate candidate only:
    - `python3 chat_codex_v3.py /path/to/closed-rollout.jsonl --summary-file /path/to/NEW_SUMMARIES.md --show-summary`
    - expect all week blocks inserted, no warnings, and `[Codex]` user-summary rows in the candidate.
-
-Codex guardrails in `compact_codex_session.py`:
-
-- depth policy: warn at `--warn-depth` (default `6`), stop at `--max-depth` (default `10`) unless `--force`
-- model-switch detection is always on and recorded in report/manifest
-- model rewriting is opt-in with `--normalize-model MODEL`
 
 Codex AGENTS handling:
 
@@ -475,38 +391,11 @@ Post-swap hygiene for Claude sessions:
 - Claude session discovery loads files that end with `.jsonl`; backup suffix variants like `*.jsonl.pre-*` and `*.jsonl.orig` are ignored
 - still move backups out of `~/.claude/projects` for hygiene and to avoid operator confusion
 
-### Gemini
+## Lineage
 
-Current `safe` trimming targets:
-
-- oversized `messages[*].toolCalls[*].resultDisplay` text (including nested object forms like `originalContent` / `newContent`)
-- oversized nested string fields inside `messages[*].toolCalls[*].result`
-- oversized nested strings inside `messages[*].toolCalls[*].args`
-- oversized `messages[*].thoughts[*].description`
-- oversized `messages[*].content` (string and nested list/dict text) and `messages[*].displayContent`
-
-## Lineage model
-
-The repo now treats compaction as a parent/child derivation problem.
-
-- original live session or frozen snapshot = parent
-- compacted output = child
-
-Per-run manifests record:
-
-- source path
-- source hash
-- profile
-- artifact paths
-- parent provenance
-- ancestor depth
-
-Session chaining (what this means):
-
-- each compacted Codex output includes a checkpoint provenance block (source path/hash/profile/time)
-- if you compact that compacted output again, the new file becomes the next child in the chain
-- `--show-lineage` follows those links backward so you can see ancestry from newest output to original source
-- this gives an audit trail for multi-step compact/continue workflows instead of opaque one-off rewrites
+Manifests record source and candidate hashes, artifact paths and the cleanup
+profile. `--show-lineage` on either Codex command also reads provenance from
+older files that have embedded checkpoint markers.
 
 ## Compatibility Testing
 

@@ -82,8 +82,7 @@ reasoning can recover a removed tool result. No personal sessions were used.
 **After the fix:** Both the default (retain tail reasoning) and
 `--keep-current-span` passed the unrelated live tool task in both formats
 after two cleanup passes. The span option matched the untouched normalized
-input in the six loopback comparisons above. These checks cover the chat command, not the separate
-`safe` profile or v3 import.
+input in the six loopback comparisons above. These checks cover chat cleanup, not v3 import.
 
 **Setup fix (Aster, December 12):** Default cleanup now keeps setup records
 from the latest usable checkpoint turn. On 0.177.3 the resumed input equaled
@@ -198,7 +197,6 @@ Both retain the existing six-field compacted payload (`message`, `replacement_hi
 - For normal live maintenance, keep using `chat_codex_session.py`.
 - Keep `--safe-tail-turns >= 1` (default already does this).
 - Default behavior preserves the newest checkpoint unchanged, including every retained user message and native memory, and strips superseded older checkpoint bulk. There is no user-message limit.
-- `--normalize-model` in `compact_codex_session.py` is optional and only for explicit model-field cleanup.
 
 ## Caveat
 

@@ -171,20 +171,6 @@ creation binary or migration history was not independently established.
 
 ## Current Safeguards (Implemented)
 
-In [compact_codex_session.py](/home/marcos/apps-codex/session-survivor/compact_codex_session.py):
-
-- Depth guard policy:
-  - `--warn-depth` (default `6`)
-  - `--max-depth` (default `10`), with `--force` override
-- Model-switch detection:
-  - always scans `turn_context` model changes
-  - emits warnings and records switches in report/manifest
-- Opt-in model normalization:
-  - `--normalize-model MODEL` rewrites `turn_context.payload.model`
-- Conservative-by-default profile behavior:
-  - `safe` keeps full turn structure and trims bulky fields
-  - `resume` collapses older history and preserves recent native turns
-
 In [chat_codex_session.py](/home/marcos/apps-codex/session-survivor/chat_codex_session.py):
 
 - Hybrid chat resume path:
@@ -222,8 +208,7 @@ startup, and cleaning an already indexed paginated thread saved no time here.
 
 ## Operator Guidance
 
-- Follow [normal chat maintenance](CODEX_SESSION_SURVIVOR_RUNBOOK.md#normal-chat-maintenance). The separate `safe` profile can leave incomplete reasoning records.
-- For profile comparison, always freeze once and run all profiles from that frozen file.
+- Follow [normal chat maintenance](CODEX_SESSION_SURVIVOR_RUNBOOK.md#normal-chat-maintenance).
 - Keep destructive rewrites opt-in so forensics stay intact by default.
 
 ## Known Limits

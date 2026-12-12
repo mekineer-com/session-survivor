@@ -4,17 +4,14 @@ from collections import defaultdict
 from contextlib import redirect_stdout
 import io
 import json
-import os
 from pathlib import Path
 import tempfile
-import subprocess
 import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from chat_codex_session import compact_chat_records, compact_old_turn, main, preserve_compacted_replacement_history, strip_compacted_replacement_history
-from compact_codex_session import compact_record
+from chat_codex_session import compact_chat_records, compact_old_turn, compact_record, main, preserve_compacted_replacement_history, strip_compacted_replacement_history
 from export_codex_summary_source import collect_rows
 
 
@@ -50,7 +47,7 @@ def candidate_fixture(root: Path):
     source.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
     output = root / "output"
     args = SimpleNamespace(
-        session=str(source), latest=False, output_root=str(output), max_message_chars=20_000,
+        session=str(source), latest=False, output_root=str(output),
         safe_tail_turns=1, keep_current_span=False, max_tool_input_chars=400, max_reasoning_chars=240,
         show_summary=True, show_lineage=False,
     )
@@ -230,7 +227,7 @@ class ChatCodexSessionTest(unittest.TestCase):
             {"ordinal": 46, "type": "event_msg", "payload": {"type": "turn_aborted", "turn_id": "t"}},
         ]
         state = defaultdict(int)
-        output = compact_old_turn(rows, SimpleNamespace(max_message_chars=20_000), state, paginated=True)
+        output = compact_old_turn(rows, state, paginated=True)
         self.assertEqual([row["ordinal"] for row in output], [40, 42, 43, 46])
         self.assertEqual(output[2:], rows[2:])
         self.assertEqual(output[1], rows[1])
@@ -262,25 +259,15 @@ class ChatCodexSessionTest(unittest.TestCase):
             {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "compact"}},
         ]
         state = defaultdict(int)
-        output = compact_old_turn(rows, SimpleNamespace(max_message_chars=20_000), state)
+        output = compact_old_turn(rows, state)
         self.assertIn(rows[3], output)
         self.assertEqual(state["synthetic_old_agent_message_events"], 0)
         self.assertTrue(any(row.get("type") == "response_item" for row in output))
         without_dropped_anchor = [row for row in output if row.get("type") != "compacted"]
-        repeated = compact_old_turn(without_dropped_anchor, SimpleNamespace(max_message_chars=20_000), defaultdict(int))
+        repeated = compact_old_turn(without_dropped_anchor, defaultdict(int))
         self.assertFalse(any(row.get("payload", {}).get("type") == "agent_message" for row in repeated))
 
-    def test_paginated_truncation_is_refused(self) -> None:
-        row = {"type": "response_item", "ordinal": 9, "payload": {
-            "type": "message", "role": "user", "id": "native-user",
-            "content": [{"type": "input_text", "text": "word " * 500}]},
-            "metadata": {"retained_source": {"complete": True}}}
-        state = defaultdict(int)
-        with self.assertRaisesRegex(SystemExit, "increase the limit"):
-            compact_chat_records([row], SimpleNamespace(max_message_chars=100), state, paginated=True)
-        self.assertIn("metadata", row)
-
-    def test_token_accounting_survives_safe_and_chat_tail_cleanup(self) -> None:
+    def test_token_accounting_survives_chat_tail_cleanup(self) -> None:
         usage = {
             "input_tokens": 12, "cached_input_tokens": 4, "output_tokens": 3,
             "reasoning_output_tokens": 1, "total_tokens": 15,
@@ -376,37 +363,6 @@ class ChatCodexSessionTest(unittest.TestCase):
         compacted = compact_record(call, args, defaultdict(int))
         json.loads(compacted["payload"]["arguments"])
 
-    def test_safe_cli_keeps_full_native_checkpoint(self) -> None:
-        history = [
-            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": f"Fictional question {i}: " + "x" * 500}]}
-            for i in range(60)
-        ] + [{"type": "compaction", "encrypted_content": "fictional-native-memory"}]
-        anchor = {"type": "compacted", "payload": {
-            "message": "", "replacement_history": history,
-            "replacement_history_metadata": [{"marker": i} for i in range(len(history))],
-        }}
-        for mode in ("legacy", "paginated"):
-            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
-                source, output, _, _ = candidate_fixture(Path(directory))
-                rows = [json.loads(line) for line in source.read_text().splitlines()]
-                rows.insert(-1, anchor)
-                rows.insert(0, {"type": "session_meta", "payload": {"history_mode": mode}})
-                if mode == "paginated":
-                    for ordinal, row in enumerate(rows):
-                        row["ordinal"] = ordinal
-                source.write_text("".join(json.dumps(row) + "\n" for row in rows))
-                env = dict(os.environ)
-                env.pop("CODEX_THREAD_ID", None)
-                subprocess.run([
-                    sys.executable, str(Path(__file__).with_name("compact_codex_session.py")),
-                    str(source), "--profile", "safe", "--output-root", str(output),
-                ], env=env, capture_output=True, text=True, check=True)
-                candidate = [json.loads(line) for line in (output / "compacted/synthetic.jsonl").read_text().splitlines()]
-                self.assertEqual(next(row for row in candidate if row.get("type") == "compacted"), anchor)
-                for folder, suffix in (("manifests", "manifest"), ("reports", "report")):
-                    record = json.loads((output / folder / f"synthetic.{suffix}.json").read_text())
-                    self.assertIsNone(record["policy"]["max_replacement_records"])
-
     def test_failed_build_publishes_nothing_and_can_retry(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             _, output, args, public_paths = candidate_fixture(Path(directory))
@@ -460,7 +416,7 @@ class ChatCodexSessionTest(unittest.TestCase):
         }
         state = defaultdict(int)
 
-        output = compact_chat_records([row], SimpleNamespace(), state)
+        output = compact_chat_records([row], state)
 
         self.assertEqual(output[0]["payload"]["type"], "task_complete")
         self.assertNotIn("error", output[0]["payload"])
@@ -470,7 +426,7 @@ class ChatCodexSessionTest(unittest.TestCase):
     def test_paginated_completion_preserves_failure(self) -> None:
         row = {"ordinal": 7, "type": "event_msg", "payload": {
             "type": "task_complete", "turn_id": "failed", "error": {"message": "Fictional failure"}}}
-        output = compact_chat_records([row], SimpleNamespace(), defaultdict(int), paginated=True)
+        output = compact_chat_records([row], defaultdict(int), paginated=True)
         self.assertEqual(output, [row])
 
     def test_compaction_during_nontext_user_turn_keeps_assistant_replay(self) -> None:
@@ -483,10 +439,9 @@ class ChatCodexSessionTest(unittest.TestCase):
                 "content": [{"type": "output_text", "text": "Actual answer"}]}},
             {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "image"}},
         ]
-        output = compact_old_turn(rows, SimpleNamespace(max_message_chars=20_000), defaultdict(int))
+        output = compact_old_turn(rows, defaultdict(int))
         self.assertTrue(any(row.get("payload", {}).get("type") == "agent_message" for row in output))
-        repeated = compact_old_turn([row for row in output if row.get("type") != "compacted"],
-                                    SimpleNamespace(max_message_chars=20_000), defaultdict(int))
+        repeated = compact_old_turn([row for row in output if row.get("type") != "compacted"], defaultdict(int))
         self.assertTrue(any(row.get("payload", {}).get("type") == "agent_message" for row in repeated))
 
     def test_bootstrap_user_does_not_turn_compaction_into_an_answer(self) -> None:
@@ -499,26 +454,8 @@ class ChatCodexSessionTest(unittest.TestCase):
             {"type": "event_msg", "payload": {"type": "context_compacted"}},
             {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "compact"}},
         ]
-        output = compact_old_turn(rows, SimpleNamespace(max_message_chars=20_000), defaultdict(int))
+        output = compact_old_turn(rows, defaultdict(int))
         self.assertFalse(any(row.get("payload", {}).get("type") == "agent_message" for row in output))
-
-    def test_legacy_user_event_and_model_text_share_the_limit(self) -> None:
-        text = "word " * 500
-        rows = [
-            {"type": "event_msg", "payload": {"type": "task_started", "turn_id": "long"}},
-            {"type": "event_msg", "payload": {"type": "user_message", "message": text,
-                "text_elements": [{"stale": "range"}], "images": ["fictional-image"]}},
-            {"type": "response_item", "payload": {"type": "message", "role": "user",
-                "content": [{"type": "input_text", "text": text}]}},
-            {"type": "event_msg", "payload": {"type": "task_complete", "turn_id": "long"}},
-        ]
-        output = compact_old_turn(rows, SimpleNamespace(max_message_chars=100), defaultdict(int))
-        event = next(row["payload"] for row in output if row.get("payload", {}).get("type") == "user_message")
-        model = next(row["payload"]["content"][0]["text"] for row in output if row["type"] == "response_item")
-        self.assertEqual(event["message"], model)
-        self.assertNotIn("text_elements", event)
-        self.assertEqual(event["images"], ["fictional-image"])
-        self.assertIn("text_elements", rows[1]["payload"])
 
     def test_paginated_manifest_reports_native_replay_and_index_reset(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -558,7 +495,7 @@ class ChatCodexSessionTest(unittest.TestCase):
         ]
         state = defaultdict(int)
 
-        output = compact_old_turn(rows, SimpleNamespace(max_message_chars=20_000), state)
+        output = compact_old_turn(rows, state)
         replay = [row["payload"] for row in output if row.get("type") == "event_msg"]
 
         self.assertEqual([item["type"] for item in replay], ["task_started", "user_message", "agent_message", "task_complete"])

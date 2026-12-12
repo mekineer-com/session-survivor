@@ -1,7 +1,6 @@
 # Codex Session Survivor Runbook
 
-This is the canonical runbook for normal Codex session maintenance and safe
-profile comparisons. It does not cover leaked-thought scrubbing or backups to
+This is the canonical runbook for normal Codex session maintenance. It does not cover leaked-thought scrubbing or backups to
 MEGA.
 
 ## Normal Chat Maintenance
@@ -42,7 +41,7 @@ python3 chat_codex_session.py "$TARGET" --output-root "$RUN" --show-summary
 
 4. Use the paths printed by the script. Require all of these before replacement:
    - the manifest exists; it is the completion seal
-   - report `warnings` is empty and `changes.messages_truncated` is `0`
+   - the candidate preserves all surviving user and assistant dialogue in order
    - the live source hash still equals `manifest.source.sha256`
    - candidate hash and line count equal `manifest.result`
    - candidate parses line by line as JSON
@@ -97,124 +96,3 @@ while other agents are active: restore only the target's cache rows or rebuild
 that target again from its restored original JSONL.
 
 If any gate fails, do not swap. The run's `original/` copy is the rollback.
-
-## Profile Comparison
-
-Use the rest of this document when comparing profiles from one frozen source,
-not for routine maintenance.
-
-## Plain-English Goal
-
-You want to compare profile outputs from the same exact source file.
-If you compare runs from different live moments, the session changed under you and results are not comparable.
-
-## Tools
-
-- Main compactor: [compact_codex_session.py](/home/marcos/apps-codex/session-survivor/compact_codex_session.py)
-- Hybrid chat compactor: [chat_codex_session.py](/home/marcos/apps-codex/session-survivor/chat_codex_session.py)
-- Reproduction wrapper: [reproduce_codex_session_profiles.sh](/home/marcos/apps-codex/session-survivor/reproduce_codex_session_profiles.sh)
-
-## Profiles
-
-### `safe`
-
-Comparison only. Despite the name, this profile can leave incomplete
-reasoning records that prevent the next tool round trip. Use normal chat
-maintenance above instead.
-
-What it does:
-
-- keeps normal turn structure
-- keeps line count stable relative to source
-- preserves existing native checkpoints unchanged
-- trims bulk only (reasoning blobs, large tool output/input, repeated AGENTS payloads)
-
-### `resume`
-
-Use this when you need stronger size reduction and accept more change.
-
-What it does:
-
-- keeps a recent native tail
-- compresses older turns into one synthetic compacted checkpoint
-- keeps bounded `replacement_history`
-
-### `chat-resume-hybrid-safe-tail`
-
-Use this when old non-chat history is the main problem.
-
-What it does:
-
-- keeps old chat text (`user` and `assistant`)
-- keeps old-history compacted row shells/messages
-- preserves the newest old-history checkpoint and native-tail checkpoints unchanged, and strips superseded older checkpoint bulk
-- keeps native turn boundaries except older legacy abort markers
-- keeps a native safe-compacted tail (`--safe-tail-turns`, default `1`)
-
-Native rewind to older checkpoints is unsupported after chat cleanup. Ordinary
-continuation is supported; no extra checkpoint copies are kept for rewind.
-
-## Critical Reproduction Rule
-
-Do not compare runs from different live captures.
-Freeze once, then run all profiles on that frozen source.
-
-Correct method:
-
-1. Freeze once.
-2. Run all profile variants from that frozen source.
-
-The wrapper script does this by running `safe` first, then using `safe/original/...` for `resume`.
-
-## One-Command Reproduction
-
-From `/home/marcos/apps-codex/session-survivor`:
-
-```sh
-./reproduce_codex_session_profiles.sh --latest
-```
-
-Outputs:
-
-- `source=...`
-- `outroot=...`
-- `safe_report=...`
-- `resume_report=...`
-- `chat_resume_hybrid_safe_tail_report=...`
-
-Run root format:
-
-- `/home/marcos/apps-codex/session-survivor/outputs/repro/<timestamp>/...`
-
-## How To Review Results Fast
-
-For `safe`:
-
-1. `warnings` is empty or expected.
-2. `original_lines == compacted_lines`.
-3. `changes` shows bulk trimming without semantic collapse.
-
-For `resume`:
-
-1. `checkpoint_preview`
-2. `policy`
-3. `changes`
-4. compacted JSONL only if needed
-
-For `chat-resume-hybrid-safe-tail`:
-
-1. `changes.kept_safe_tail_turns` is expected
-2. `changes.kept_compacted_anchor` preserves readable compacted summaries
-3. `changes.stripped_compacted_replacement_history` shows superseded anchor fillings were removed
-4. `policy.chat_history_dropped_event_types` matches expected dropped old events
-
-## Manual Swap and Rollback
-
-Follow the validation and atomic-swap gates in **Normal Chat Maintenance**, using
-the chosen profile's candidate path. Roll back from that run's `original/` copy.
-
-## Troubleshooting
-
-- If a report path is unexpected, trust the printed `*_report=` lines from the wrapper output.
-- If `resume` artifacts are basename-only paths, that is expected when source is a frozen snapshot outside `~/.codex/sessions`.
-- If chat compaction aborts with format drift/no turns, keep the original and investigate the format.

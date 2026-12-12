@@ -180,7 +180,7 @@ def profile(source, label, *args):
     assert result.returncode == 0, result.stderr
     manifest = json.loads(next((output / 'manifests').rglob('*.manifest.json')).read_text())
     report = json.loads(Path(manifest['artifacts']['report']).read_text())
-    assert not report['warnings'] and not report['changes']['messages_truncated']
+    assert not report['warnings']
     return Path(manifest['artifacts']['compacted_copy'])
 
 
@@ -322,14 +322,6 @@ try:
         assert candidate.read_bytes() == repeat.read_bytes(), 'cleanup is not idempotent'
         assert model_records(candidate) == original_model, 'active checkpoint/model records changed'
 
-        safe_output = ROOT / (mode + '-safe')
-        subprocess.run([sys.executable, str(REPO / 'compact_codex_session.py'), str(paths[0]),
-                        '--profile', 'safe', '--output-root', str(safe_output)],
-                       env=environment(store), capture_output=True, text=True, check=True, timeout=30)
-        safe_manifest = json.loads(next((safe_output / 'manifests').rglob('*.manifest.json')).read_text())
-        assert model_records(Path(safe_manifest['artifacts']['compacted_copy'])) == original_model
-        assert safe_manifest['policy']['max_replacement_records'] is None
-
         # V3 deliberately replaces native checkpoints with authored summaries.
         # A readable shell must load; orphan metadata must trigger the negative control.
         shell_rows, _ = strip_compacted_replacement_history(rows)
@@ -349,7 +341,7 @@ try:
                 env=environment(check_store), cwd=ROOT / 'work', capture_output=True, text=True, timeout=30)
             assert check.returncode == 0, check.stderr
             assert (marker in json.dumps(requests[-1]['input'])) == (not orphan), (mode, orphan)
-        print(mode, 'PASS: safe checkpoint preserved; v3 readable shell reaches model; orphan control rejected', flush=True)
+        print(mode, 'PASS: chat checkpoint preserved; v3 readable shell reaches model; orphan control rejected', flush=True)
 
         if mode == 'legacy':  # The v3 importer intentionally refuses paginated input.
             extension_source = ROOT / 'extension-source.jsonl'

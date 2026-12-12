@@ -6,21 +6,21 @@ import argparse
 import hashlib
 import json
 import pathlib
-import re
 import sys
 from collections.abc import Iterable
 from itertools import chain
 from typing import Any
 
 from artifact_publish import publish_artifacts
-from codex_safety import codex_history_mode
-from compact_codex_session import compact_record, core_format_warnings
+from codex_safety import codex_history_mode, core_format_warnings
 from lineage import build_compaction_manifest, describe_lineage
 
 
 SESSION_ROOT = pathlib.Path.home() / ".codex" / "sessions"
 DEFAULT_OUTPUT_ROOT = pathlib.Path("/home/marcos/apps-codex/session-survivor/outputs/codex-chat-resume-hybrid-safe-tail")
-PLACEHOLDER = "[Compacted Codex chat message"
+PATCH_PLACEHOLDER = "[Compacted tool input"
+OUTPUT_PLACEHOLDER = "[Tool output"
+REASONING_PLACEHOLDER = "[Compacted agent reasoning"
 MAX_PRE_BOUNDARY_HEADER_BYTES = 512_000
 MAX_PRE_BOUNDARY_HEADER_RECORDS = 128
 
@@ -42,11 +42,6 @@ def parse_args() -> argparse.Namespace:
         "--output-root",
         default=str(DEFAULT_OUTPUT_ROOT),
         help="Root directory for original/compacted/report outputs.",
-    )
-    parser.add_argument(
-        "--max-message-chars",
-        type=int,
-        help="Limit old chat text (default: unlimited). Paginated histories refuse truncation.",
     )
     tail = parser.add_mutually_exclusive_group()
     tail.add_argument(
@@ -96,21 +91,55 @@ def latest_session(root: pathlib.Path) -> pathlib.Path:
     return max(files, key=lambda p: p.stat().st_mtime)
 
 
-def is_existing_compaction_placeholder(text: str) -> bool:
-    return (
-        "\n... [Compacted Codex chat message; original length=" in text
-        and text.rstrip().endswith(" chars]")
-    )
-
-
-def shorten(text: str, max_chars: int) -> tuple[str, bool]:
-    if is_existing_compaction_placeholder(text):
-        return text, False
+def shorten(text: str, max_chars: int, label: str) -> tuple[str, bool]:
     if len(text) <= max_chars:
         return text, False
     kept = text[:max_chars].rstrip()
-    compacted = f"{kept}\n... {PLACEHOLDER}; original length={len(text)} chars]"
+    compacted = f"{kept}\n... {label}; original length={len(text)} chars]"
     return compacted, True
+
+
+def remove_text(text: str, label: str) -> str:
+    return f"{label} compacted to marker; original length={len(text)} chars]"
+
+
+def compact_record(obj: dict, args: argparse.Namespace, state: dict[str, int]) -> dict:
+    """Keep dialogue and encrypted reasoning intact when trimming the recent tail."""
+    payload = obj.get("payload")
+    if not isinstance(payload, dict):
+        return obj
+    payload = payload.copy()
+    kind = (obj.get("type"), payload.get("type"))
+    if kind in (("response_item", "function_call_output"), ("response_item", "custom_tool_call_output")):
+        output = payload.get("output")
+        if isinstance(output, str):
+            payload["output"] = remove_text(output, OUTPUT_PLACEHOLDER)
+            state["tool_outputs_truncated"] += 1
+    elif kind == ("response_item", "custom_tool_call"):
+        tool_input = payload.get("input")
+        if isinstance(tool_input, str):
+            tool_input, changed = shorten(tool_input, args.max_tool_input_chars, PATCH_PLACEHOLDER)
+            payload["input"] = tool_input
+            if changed:
+                state["tool_inputs_truncated"] += 1
+    elif kind == ("event_msg", "token_count"):
+        payload.pop("rate_limits", None)
+    elif kind == ("event_msg", "agent_reasoning"):
+        text = payload.get("text")
+        if isinstance(text, str):
+            text, changed = shorten(text, args.max_reasoning_chars, REASONING_PLACEHOLDER)
+            payload["text"] = text
+            if changed:
+                state["agent_reasoning_truncated"] += 1
+    elif kind == ("event_msg", "exec_command_end"):
+        for field in ("aggregated_output", "stdout", "stderr", "formatted_output"):
+            value = payload.get(field)
+            if isinstance(value, str) and value:
+                payload[field] = remove_text(value, OUTPUT_PLACEHOLDER)
+                state["tool_outputs_truncated"] += 1
+    else:
+        return obj
+    return dict(obj, payload=payload)
 
 
 def validate_jsonl_bytes(data: bytes) -> dict[str, int]:
@@ -316,7 +345,6 @@ def closing_task_complete(turn: list[dict[str, Any]], state: dict[str, int]) -> 
 
 def compact_chat_records(
     records: list[dict[str, Any]],
-    args: argparse.Namespace,
     state: dict[str, int],
     *,
     paginated: bool = False,
@@ -359,14 +387,6 @@ def compact_chat_records(
             continue
         if (not paginated and obj.get("type") == "event_msg" and isinstance(payload, dict)
                 and payload.get("type") in {"user_message", "agent_message"}):
-            message = payload.get("message", "")
-            if args.max_message_chars is not None and isinstance(message, str):
-                message, truncated = shorten(message.strip(), args.max_message_chars)
-                if truncated:
-                    obj = dict(obj)
-                    obj["payload"] = dict(payload, message=message)
-                    obj["payload"].pop("text_elements", None)
-                    state["messages_truncated"] += 1
             compacted.append(obj)
             state["kept_old_display_events"] += 1
             if payload["type"] == "user_message":
@@ -399,15 +419,6 @@ def compact_chat_records(
             continue
 
         # Summary export reads response items, not display events. Keep both independently.
-        if args.max_message_chars is not None:
-            text = extract_message_text(payload.get("content"))
-            if paginated and len(text) > args.max_message_chars:
-                raise SystemExit("Paginated conversation text exceeds --max-message-chars; increase the limit to preserve model/display agreement.")
-            text, changed = shorten(text, args.max_message_chars)
-            if changed:
-                content_type = "output_text" if role == "assistant" else "input_text"
-                obj = dict(obj, payload=dict(payload, content=[{"type": content_type, "text": text}]))
-                state["messages_truncated"] += 1
         compacted.append(obj)
         state["kept_chat_records"] += 1
 
@@ -488,13 +499,12 @@ def strip_compacted_replacement_history(obj: dict[str, Any], state: dict[str, in
 
 def compact_old_turn(
     turn: list[dict[str, Any]],
-    args: argparse.Namespace,
     state: dict[str, int],
     *,
     paginated: bool = False,
     keep_setup: bool = False,
 ) -> list[dict[str, Any]]:
-    rows = compact_chat_records(turn, args, state, paginated=paginated, keep_setup=keep_setup)
+    rows = compact_chat_records(turn, state, paginated=paginated, keep_setup=keep_setup)
     if paginated:
         return rows
     if not any(turn_boundary_type(obj) == "task_complete" for obj in turn):
@@ -561,8 +571,6 @@ def compact_old_turn(
 
 def main() -> int:
     args = parse_args()
-    if args.max_message_chars is not None and args.max_message_chars < 80:
-        raise SystemExit("max-message-chars must be >= 80.")
     if args.safe_tail_turns < 1:
         raise SystemExit("safe-tail-turns must be >= 1.")
     if args.max_tool_input_chars < 40:
@@ -607,7 +615,6 @@ def main() -> int:
         "kept_chat_records": 0,
         "kept_header_records": 0,
         "kept_compacted_anchor": 0,
-        "dropped_compacted_anchor": 0,
         "dropped_empty_compacted_anchor": 0,
         "stripped_compacted_replacement_history": 0,
         "kept_old_boundary_events": 0,
@@ -624,7 +631,6 @@ def main() -> int:
         "synthetic_old_agent_message_events": 0,
         "kept_old_display_events": 0,
         "kept_old_user_message_events": 0,
-        "messages_truncated": 0,
     }
 
     format_warnings = core_format_warnings(records)
@@ -672,7 +678,7 @@ def main() -> int:
 
     chat_rows = []
     for index, turn in enumerate(old_turns):
-        chat_rows.extend(compact_old_turn(turn, args, state, paginated=paginated, keep_setup=index >= span_start))
+        chat_rows.extend(compact_old_turn(turn, state, paginated=paginated, keep_setup=index >= span_start))
 
     old_history_rows = header_rows + chat_rows
     if not args.keep_current_span or split:
@@ -681,22 +687,16 @@ def main() -> int:
         )
 
     safe_tail_state = {
-        "reasoning_encrypted_removed": 0,
         "tool_outputs_truncated": 0,
         "tool_inputs_truncated": 0,
         "agent_reasoning_truncated": 0,
-        "duplicated_instruction_messages": 0,
-        "scratch_artifacts_removed": 0,
     }
     safe_tail_rows: list[dict[str, Any]] = []
     for turn in tail_turns:
         for obj in turn:
             if obj.get("type") == "compacted":
                 row = preserve_compacted_replacement_history(obj)
-            elif args.keep_current_span or obj.get("type") == "turn_context" or obj.get("payload", {}).get("type") in {
-                "reasoning", "user_message", "agent_message", "task_complete"
-            }:
-                # Keep encrypted reasoning and literal dialogue, even when it quotes a tool transcript.
+            elif args.keep_current_span:
                 row = obj
             else:
                 row = compact_record(obj, args, safe_tail_state)
@@ -758,7 +758,6 @@ def main() -> int:
         "policy": {
             "history_mode": history_mode,
             "profile": "codex-chat-resume-hybrid-safe-tail",
-            "max_message_chars": args.max_message_chars,
             "safe_tail_turns": len(tail_turns),
             "keep_current_span": args.keep_current_span,
             "max_tool_input_chars": args.max_tool_input_chars,
