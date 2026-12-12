@@ -42,6 +42,31 @@ class ChatCodexV3Test(unittest.TestCase):
         weeks = parse_weekly_summaries("## Week of Dec 28-Jan 3\n\nA\n## Week of Feb 28-29\n\nB", 2027)
         self.assertEqual(weeks[-1].end.isoformat(), "2028-02-29")
 
+    def test_repeated_date_needs_explicit_year(self):
+        with tempfile.TemporaryDirectory() as directory:
+            days = ("2026-05-01", "2027-05-01", "2027-05-08")
+            _, summary, args = fixture(Path(directory), days)
+            with self.assertRaisesRegex(SystemExit, "year"):
+                run(args)
+            self.assertFalse(Path(args.output_root).exists())
+            summary.write_text("## Period of May 1, 2027\n\nLater memory.\n")
+            candidate = Path(run(args)["compacted_copy"])
+            self.assertEqual([r.text for r in collect_rows(candidate)],
+                             ["question 0", "answer 0", "[Codex]\n\n" + summary.read_text().strip(),
+                              "question 2", "answer 2"])
+
+    def test_refuses_to_span_an_authored_summary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, summary, args = fixture(Path(directory))
+            old = turn("2026-05-02", "old")
+            old[1]["payload"]["content"][0]["text"] = "[Codex]\n\n## Week of Apr 25, 2026\n\nRed."
+            rows = turn("2026-05-01", "start") + old + turn("2026-05-03", "update") + turn("2026-05-10", "tail")
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            summary.write_text("## Week of May 1-7, 2026\n\nChanged to blue.\n")
+            with self.assertRaisesRegex(SystemExit, "authored summary"):
+                run(args)
+            self.assertFalse(Path(args.output_root).exists())
+
     def test_rewind_crossing_summary_week_applies_before_export_and_import(self):
         with tempfile.TemporaryDirectory() as directory:
             source, summary, args = fixture(Path(directory))
@@ -163,6 +188,32 @@ class ChatCodexV3Test(unittest.TestCase):
             source.write_text("".join(json.dumps(row) + "\n" for row in rows))
             exported = collect_rows(source)
             self.assertTrue(all(row.turn_start.date().isoformat() == "2026-05-01" for row in exported))
+
+    def test_export_preserves_message_whitespace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "session.jsonl"
+            rows = turn("2026-05-01", "code")
+            rows[1]["payload"]["content"] = [{"type": "input_text", "text": "    return False\n"},
+                                             {"type": "input_text", "text": "    return True  \n"}]
+            rows[2]["payload"]["content"] = "\tanswer  \n"
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            for mode in ("raw", "collapsed"):
+                output = write_exports(collect_rows(source), source, root / mode, mode, "phase_only")
+                day = (output / "2026-05-01.md").read_text()
+                self.assertIn("| user\n\n    return False\n    return True  \n\n\n## ", day)
+                self.assertTrue(day.endswith("| assistant\n\n\tanswer  \n\n\n"))
+
+    def test_export_refuses_to_mix_daily_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, _, _ = fixture(root)
+            rows = collect_rows(source)
+            output = write_exports(rows, source, root, "raw", "phase_only")
+            before = (output / "INDEX.md").read_bytes()
+            with self.assertRaisesRegex(SystemExit, "already exists"):
+                write_exports(rows[:2], source, root, "collapsed", "phase_only")
+            self.assertEqual((output / "INDEX.md").read_bytes(), before)
 
     def test_publishes_complete_candidate(self):
         with tempfile.TemporaryDirectory() as directory:

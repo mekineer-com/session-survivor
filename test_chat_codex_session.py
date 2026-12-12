@@ -11,7 +11,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from chat_codex_session import compact_chat_records, compact_old_turn, compact_record, main, preserve_compacted_replacement_history, strip_compacted_replacement_history
+from chat_codex_session import (compact_chat_records, compact_old_turn, compact_record, main,
+                                preserve_compacted_replacement_history, strip_compacted_replacement_history,
+                                user_message_offsets)
 from export_codex_summary_source import collect_rows
 from codex_safety import recovery_bytes
 
@@ -167,9 +169,19 @@ class ChatCodexSessionTest(unittest.TestCase):
                 self.assertIsNone(json.loads(result.splitlines()[-1])["payload"]["last_agent_message"])
                 self.assertEqual(json.loads(paths[2].read_text())["changes"]["rewound_user_messages_removed"], 4)
 
+    def test_skill_fragment_is_not_an_extra_prompt(self):
+        content = [{"type": "input_text", "text": "invoke"}, {"type": "input_text", "text": "<skill>example</skill>"}]
+        message = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": content}}
+        self.assertEqual(user_message_offsets([message]), [])
+        display = {"type": "event_msg", "payload": {"type": "user_message", "message": "invoke"}}
+        with self.assertRaisesRegex(SystemExit, "Ambiguous rewind"):
+            user_message_offsets([message, display])
+
     def test_rewind_skips_context_even_if_displayed(self):
         for context in ("<turn_aborted>stopped</turn_aborted>", "<user_shell_command>pwd</user_shell_command>",
-                        "<subagent_notification>done</subagent_notification>",
+                        "<subagent_notification>done</subagent_notification>", "<skill>task</skill>",
+                        "<ENVIRONMENT_CONTEXT>here</ENVIRONMENT_CONTEXT>",
+                        "# agents.md instructions for example\n<instructions>example</instructions>",
                         "# AGENTS.md instructions for example\n<INSTRUCTIONS>example</INSTRUCTIONS>"):
             with self.subTest(context=context), tempfile.TemporaryDirectory() as directory:
                 source, _, args, paths = candidate_fixture(Path(directory))

@@ -8,9 +8,10 @@ import pathlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from chat_codex_session import extract_message_text, split_session_objects
+from chat_codex_session import (SESSION_ROOT, latest_session, message_text_parts, relative_output_path,
+                                rewind_context, split_session_objects)
+from codex_safety import display_index_id
 
-SESSION_ROOT = pathlib.Path.home() / ".codex" / "sessions"
 DEFAULT_OUTPUT_ROOT = pathlib.Path(
     "/home/marcos/apps-codex/session-survivor/outputs/codex-summary-source"
 )
@@ -73,7 +74,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--latest",
         action="store_true",
-        help="Use the latest rollout JSONL under ~/.codex/sessions.",
+        help="Use the latest rollout under CODEX_HOME/sessions (default ~/.codex/sessions).",
     )
     parser.add_argument(
         "--output-root",
@@ -101,13 +102,6 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def latest_session(root: pathlib.Path) -> pathlib.Path:
-    files = sorted(root.rglob("rollout-*.jsonl"))
-    if not files:
-        raise SystemExit(f"No rollout JSONL files found under {root}")
-    return max(files, key=lambda p: p.stat().st_mtime)
-
-
 def parse_ts(ts: str) -> datetime | None:
     if not ts:
         return None
@@ -121,23 +115,38 @@ def parse_ts(ts: str) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
-def relative_output_path(path: pathlib.Path) -> pathlib.Path:
-    try:
-        return path.resolve().relative_to(SESSION_ROOT.resolve())
-    except Exception:
-        return pathlib.Path(path.name)
-
-
 def collect_rows(source: pathlib.Path) -> list[ChatRow]:
     rows: list[ChatRow] = []
     with source.open("r", encoding="utf-8") as handle:
         # Resolve undos before dating exchanges, without retaining tool outputs.
-        records = (obj for obj in map(json.loads, handle) if obj.get("payload", {}).get("type") in {
-            "task_started", "thread_rolled_back", "user_message", "item_completed", "message"
-        })
+        records = (obj for obj in map(json.loads, handle) if obj.get("type") == "session_meta"
+                   or obj.get("payload", {}).get("type") in {
+                       "task_started", "thread_rolled_back", "user_message", "item_completed", "message", "context_compacted"
+                   })
         header, turns, _ = split_session_objects(records, apply_rewinds=True)
+    for obj in header:
+        if obj.get("type") == "session_meta":
+            meta = obj["payload"]
+            if meta.get("history_base"):
+                raise SystemExit("Cannot export a linked history one file at a time.")
+            if meta.get("history_mode") == "paginated" and meta.get("id"):
+                display_index_id(source)
     for turn_id, turn in enumerate([header, *turns]):
         turn_start = parse_ts(turn[0].get("timestamp")) if turn_id else None
+        # A pasted wrapper is real dialogue when Codex displayed it as a prompt.
+        visible = set()
+        compacted = False
+        for obj in turn:
+            event = obj["payload"]
+            item = event.get("item", {})
+            if event.get("type") == "user_message":
+                visible.add(event["message"])
+            elif event.get("type") == "item_completed" and item.get("type") == "UserMessage":
+                visible.add("".join(message_text_parts(item.get("content"))))
+            elif event.get("type") == "context_compacted" or item.get("type") == "ContextCompaction":
+                compacted = True
+        if compacted and not visible:
+            continue
         for obj in turn:
             if obj.get("type") != "response_item":
                 continue
@@ -152,8 +161,8 @@ def collect_rows(source: pathlib.Path) -> list[ChatRow]:
             ts = parse_ts(str(obj.get("timestamp") or ""))
             if ts is None:
                 continue
-            text = extract_message_text(payload.get("content"))
-            if not text:
+            text = "".join(message_text_parts(payload.get("content")))
+            if not text.strip() or (role == "user" and text not in visible and rewind_context(payload.get("content"))):
                 continue
             phase = str(payload.get("phase") or "")
             rows.append(
@@ -202,7 +211,7 @@ def collapse_rows(rows: list[ChatRow], assistant_selection: str) -> tuple[list[C
         turn_start = next((r.turn_start for r in items if r.turn_start is not None), None)
 
         if users:
-            user_text = "\n\n".join(r.text for r in users).strip()
+            user_text = "\n\n".join(r.text for r in users)
             if user_text:
                 collapsed.append(
                     ChatRow(
@@ -290,7 +299,10 @@ def write_exports(
 
     rel = relative_output_path(source)
     dest_dir = output_root / rel.with_suffix("")
-    dest_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        dest_dir.mkdir(parents=True)
+    except FileExistsError:
+        raise SystemExit(f"Export directory already exists: {dest_dir}. Use a fresh --output-root.") from None
 
     group_starts: dict[int, datetime] = {}
     for row in export_rows:

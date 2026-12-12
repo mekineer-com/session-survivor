@@ -14,12 +14,11 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from artifact_publish import publish_artifacts
-from chat_codex_session import split_session_objects
+from chat_codex_session import SESSION_ROOT, latest_session, relative_output_path, split_session_objects
 from codex_safety import codex_history_mode, core_format_warnings
 from lineage import build_compaction_manifest, describe_lineage
 
 
-SESSION_ROOT = pathlib.Path.home() / ".codex" / "sessions"
 DEFAULT_OUTPUT_ROOT = pathlib.Path(
     "/home/marcos/apps-codex/session-survivor/outputs/codex-chat-v3-weekly"
 )
@@ -61,6 +60,16 @@ class WeekBlock:
         if self.body.strip():
             return f"{self.heading}\n\n{self.body.strip()}"
         return self.heading
+
+    def matches_another_year(self, day: date) -> bool:
+        if self.start <= day <= self.end:
+            return False
+        start = self.start.month, self.start.day
+        end = self.end.month, self.end.day
+        value = day.month, day.day
+        if self.start.year != self.end.year:
+            return value >= start or value <= end
+        return start <= value <= end
 
 
 @dataclass
@@ -105,7 +114,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--latest",
         action="store_true",
-        help="Use latest rollout JSONL from ~/.codex/sessions.",
+        help="Use the latest rollout under CODEX_HOME/sessions (default ~/.codex/sessions).",
     )
     parser.add_argument(
         "--summary-file",
@@ -147,20 +156,6 @@ def parse_args() -> argparse.Namespace:
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-def latest_session(root: pathlib.Path) -> pathlib.Path:
-    files = sorted(root.rglob("rollout-*.jsonl"))
-    if not files:
-        raise SystemExit(f"No rollout JSONL files found under {root}")
-    return max(files, key=lambda p: p.stat().st_mtime)
-
-
-def relative_output_path(path: pathlib.Path) -> pathlib.Path:
-    try:
-        return path.resolve().relative_to(SESSION_ROOT.resolve())
-    except Exception:
-        return pathlib.Path(path.name)
 
 
 def validate_jsonl_bytes(data: bytes) -> dict[str, int]:
@@ -526,8 +521,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if not turns:
         raise SystemExit("Input session has no task_started turns.")
     safe_tail_turns = min(args.safe_tail_turns, len(turns))
-    old_turns = turns[:-safe_tail_turns] if safe_tail_turns else turns
-    tail_turns = turns[-safe_tail_turns:] if safe_tail_turns else []
+    tail_turns = turns[-safe_tail_turns:]
 
     all_turn_dts: list[datetime] = []
     for turn in turns:
@@ -544,7 +538,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if not weeks:
         raise SystemExit(f"No week blocks parsed from summary file: {summary_file}")
 
-    old_units = make_old_units(header_rows, old_turns, all_turn_dts)
+    # A yearless heading can also refer to a turn in the protected tail.
+    units = make_old_units(header_rows, turns, all_turn_dts)
+    old_units = units[:-safe_tail_turns]
+    session_days = {unit.start_day for unit in units if unit.matchable and unit.start_day is not None}
     matchable_positions = [idx for idx, unit in enumerate(old_units) if unit.matchable and unit.start_day is not None]
 
     week_matches: list[dict[str, Any]] = []
@@ -572,9 +569,15 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             continue
         first_pos = min(week_positions)
         last_pos = max(week_positions)
-        covered_positions = [
-            pos for pos in range(first_pos, last_pos + 1) if old_units[pos].matchable
-        ]
+        if "," not in week.heading and any(week.matches_another_year(day) for day in session_days):
+            raise SystemExit(f"Ambiguous summary dates; specify the year: {week.heading}")
+        covered_positions = []
+        for pos in range(first_pos, last_pos + 1):
+            unit = old_units[pos]
+            if unit.matchable:
+                covered_positions.append(pos)
+            elif any(is_authored_summary_row(row) for row in unit.rows):
+                raise SystemExit(f"Summary range crosses an existing authored summary: {week.heading}")
         if covered_positions != week_positions:
             raise SystemExit(f"Summary range is not contiguous in session order: {week.heading}")
         rows_removed = sum(len(old_units[pos].rows) for pos in week_positions)

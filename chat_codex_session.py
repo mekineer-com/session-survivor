@@ -178,9 +178,7 @@ def is_bootstrap_noise(role: str, text: str) -> bool:
         return False
     if s.startswith("[Compacted duplicate AGENTS instructions."):
         return True
-    if s.startswith("# AGENTS.md instructions for "):
-        return True
-    if s.startswith("<environment_context>") and s.endswith("</environment_context>"):
+    if rewind_context(s):
         return True
     if "[Compacted duplicate AGENTS instructions." in s and "<environment_context>" in s:
         return True
@@ -190,24 +188,22 @@ def is_bootstrap_noise(role: str, text: str) -> bool:
 def _extract_entry_text(entry: dict[str, Any]) -> str:
     for key in ("text", "input_text", "output_text"):
         value = entry.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+        if isinstance(value, str) and value:
+            return value
     return ""
 
 
-def extract_message_text(content: Any) -> str:
+def message_text_parts(content: Any) -> Iterable[str]:
     if isinstance(content, str):
-        return content.strip()
-    if not isinstance(content, list):
-        return ""
-    chunks: list[str] = []
-    for item in content:
-        if not isinstance(item, dict):
-            continue
-        text = _extract_entry_text(item)
-        if text:
-            chunks.append(text)
-    return "\n\n".join(chunks).strip()
+        yield content
+    elif isinstance(content, list):
+        for item in content:
+            if isinstance(item, dict):
+                yield _extract_entry_text(item)
+
+
+def extract_message_text(content: Any) -> str:
+    return "\n\n".join(part.strip() for part in message_text_parts(content) if part.strip())
 
 
 def preserve_compacted_replacement_history(obj: dict[str, Any]) -> dict[str, Any]:
@@ -240,9 +236,10 @@ def rewind_context(content: Any) -> bool:
     """Codex excludes complete context fragments, not plain headings or open tags."""
     if isinstance(content, list):
         return any(rewind_context(_extract_entry_text(part)) for part in content if isinstance(part, dict))
-    text = extract_message_text(content)
+    text = extract_message_text(content).lower()
     return any(text.startswith(start) and text.endswith(end) for start, end in (
-        ("# AGENTS.md instructions", "</INSTRUCTIONS>"),
+        ("# agents.md instructions", "</instructions>"),
+        ("<skill>", "</skill>"),
         ("<environment_context>", "</environment_context>"),
         ("<user_shell_command>", "</user_shell_command>"),
         ("<turn_aborted>", "</turn_aborted>"),
@@ -274,6 +271,23 @@ def user_message_offsets(turn: list[dict[str, Any]]) -> list[int]:
     return [min(pair) for pair in zip(prompts, display)]
 
 
+def trim_rewind_context(turns: list[list[dict[str, Any]]]) -> None:
+    """Codex also rolls back hidden context immediately preceding the withdrawn prompt."""
+    while turns:
+        turn = turns[-1]
+        for i in range(len(turn) - 1, -1, -1):
+            row = turn[i]
+            if row.get("type") == "compacted":
+                return
+            if row.get("type") != "response_item":
+                continue
+            payload = row["payload"]
+            if payload.get("role") != "user" or not rewind_context(payload.get("content")):
+                return
+            del turn[i]
+        turns.pop()
+
+
 def split_session_objects(
     records: Iterable[dict[str, Any]], *, apply_rewinds: bool
 ) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]], int]:
@@ -281,7 +295,10 @@ def split_session_objects(
     header: list[dict[str, Any]] = []
     turns: list[list[dict[str, Any]]] = []
     withdrawn = 0
+    last_context = None
     for obj in records:
+        if obj.get("type") == "turn_context":
+            last_context = obj
         event = obj.get("payload", {}) if obj.get("type") == "event_msg" else {}
         if apply_rewinds and event.get("type") == "thread_rolled_back":
             count = event.get("num_turns")
@@ -295,6 +312,9 @@ def split_session_objects(
                 offsets = user_message_offsets(turn)
                 if count >= len(offsets):
                     count -= len(offsets)
+                    if not turns and count == 0:
+                        # Initial setup precedes the first prompt, even when every prompt was undone.
+                        header.extend(row for row in turn[:offsets[0]] if row["type"] != "event_msg")
                     continue
                 # The undo stops mid-turn. Keep its earlier messages but not the withdrawn answer.
                 kept = turn[:offsets[-count]]
@@ -304,10 +324,16 @@ def split_session_objects(
                         break
                 turns.append(kept)
                 break
+            trim_rewind_context(turns)
             continue
         if event.get("type") == "task_started":
             turns.append([])
         (turns[-1] if turns else header).append(obj)
+    # Codex rewinds the dialogue, not the most recent collaboration mode.
+    if withdrawn and turns and last_context is not None and not any(
+        row is last_context for row in chain.from_iterable(reversed(turns))
+    ):
+        turns[-1].append(last_context)
     return header, turns, withdrawn
 
 

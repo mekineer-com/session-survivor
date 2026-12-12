@@ -14,7 +14,7 @@ def recovery_bytes(manifest: dict) -> bytes:
     """Restore the exact original prefix, retaining only proven append-only work."""
     target = Path(manifest["source"]["path"])
     paginated = manifest["policy"].get("history_mode") == "paginated"
-    if paginated and display_index_id(target) != manifest["policy"]["display_index_id"]:
+    if paginated and display_index_id(target, recovery=True) != manifest["policy"]["display_index_id"]:
         raise SystemExit("Display index changed; stop recovery.")
     artifacts = manifest["artifacts"]
     original = Path(artifacts["original_copy"]).read_bytes()
@@ -53,12 +53,29 @@ def _rollout_header(path: Path) -> dict:
     else:
         with path.open("rb") as source:
             line = source.readline()
-    if not line:
-        raise SystemExit(f"Cannot check rollout links in {path}")
-    return json.loads(line)["payload"]
+    try:
+        row = json.loads(line)
+        if row["type"] == "session_meta" and isinstance(row["payload"], dict):
+            return row["payload"]
+    except (ValueError, KeyError, TypeError):
+        pass
+    raise SystemExit(f"Cannot check rollout links in {path}")
 
 
-def display_index_id(source: Path) -> str:
+def _covers_prefix(path: Path, size: int) -> bool:
+    if path.suffix != ".zst":
+        return path.stat().st_size >= size
+    # Link offsets refer to the uncompressed file. Don't load the whole archive into memory.
+    with subprocess.Popen(["zstd", "-qdc", str(path)], stdout=subprocess.PIPE) as proc:
+        while size > 0:
+            chunk = proc.stdout.read(min(size, 65536))
+            if not chunk:
+                return False
+            size -= len(chunk)
+    return True
+
+
+def display_index_id(source: Path, *, recovery: bool = False) -> str:
     """Check the local store before a swap. Reverts keep the session ID but get a new file ID."""
     source = source.resolve()
     store = next((p.parent for p in source.parents if p.name in ("sessions", "archived_sessions")), None)
@@ -75,11 +92,11 @@ def display_index_id(source: Path) -> str:
         for path in directory.rglob("rollout-*.jsonl*"):
             if not path.name.endswith((".jsonl", ".jsonl.zst")):
                 continue
-            key = path.name.removesuffix(".zst").removesuffix(".jsonl")[-36:]
+            key = path.name.removesuffix(".zst").removesuffix(".jsonl")[-36:].lower()
             base = _rollout_header(path).get("history_base")
-            if base and base["thread_id"] == index_id:
+            if base and base["thread_id"].lower() == index_id:
                 raise SystemExit(f"Cannot clean a file referenced by {path}. Leave the earlier file intact.")
-            bases[key] = base
+            bases[key] = path, base
 
     current = None
     if (store / "state_5.sqlite").exists():
@@ -87,7 +104,7 @@ def display_index_id(source: Path) -> str:
             current = db.execute("SELECT rollout_path FROM threads WHERE id = ?", (sid,)).fetchone()
     if current and Path(current[0]).resolve() != source:
         raise SystemExit("Not the current file for this session.")
-    if meta.get("history_base"):
+    if meta.get("history_base") and not recovery:
         # Codex cannot rebuild missing ancestor display rows by resuming the newest file.
         index = store / "thread_history_1.sqlite"
         if not current or not index.is_file():
@@ -95,12 +112,15 @@ def display_index_id(source: Path) -> str:
         with sqlite3.connect(index.as_uri() + "?mode=ro", uri=True) as db:
             base = meta["history_base"]
             while base:
-                parent = base["thread_id"]
+                parent = base["thread_id"].lower()
                 row = db.execute("SELECT next_rollout_byte_offset FROM thread_history_projection_state "
                                  "WHERE thread_id = ?", (parent,)).fetchone()
-                if parent not in bases or not row or row[0] < base["end_byte_offset"]:
+                size = base["end_byte_offset"]
+                if parent not in bases or not row or row[0] < size:
                     raise SystemExit("An earlier rollout or its display index is incomplete. Do not swap.")
-                base = bases.pop(parent)
+                path, base = bases.pop(parent)
+                if not _covers_prefix(path, size):
+                    raise SystemExit(f"Earlier rollout is incomplete: {path}")
     return index_id
 
 

@@ -14,7 +14,8 @@ import tempfile
 import threading
 
 from chat_codex_v3 import strip_compacted_replacement_history
-from codex_safety import recovery_bytes
+from codex_safety import display_index_id, recovery_bytes
+from export_codex_summary_source import collect_rows
 
 REPO = Path(__file__).resolve().parent
 CODEX = shutil.which('codex')
@@ -318,12 +319,25 @@ def check_linked_history(store, sid, neighbor):
     leaf = Path(view['thread']['path'])
     parents = {p: p.read_bytes() for p in (store / 'sessions').rglob(f'*{sid}*.jsonl') if p != leaf}
     assert len(parents) == 2
+    for path in [*parents, leaf]:
+        try:
+            collect_rows(path)
+        except SystemExit as error:
+            assert 'referenced' in str(error) or 'linked' in str(error)
+        else:
+            raise AssertionError('export accepted a partial linked conversation')
     for i, path in enumerate(parents):
         outcome = subprocess.run([sys.executable, str(REPO / 'chat_codex_session.py'), str(path),
             '--output-root', str(ROOT / f'parent-{i}')], env=environment(store), capture_output=True, text=True)
         assert outcome.returncode and 'referenced' in outcome.stderr, 'accepted a linked parent'
     candidate = profile(leaf, 'leaf')
     original = leaf.read_bytes()
+    try:
+        display_index_id(candidate)
+    except SystemExit as error:
+        assert 'detached' in str(error)
+    else:
+        raise AssertionError('detached linked candidate accepted')
     assert json.loads(candidate.read_bytes().splitlines()[0]) == json.loads(original.splitlines()[0])
     assert candidate.stat().st_size < len(original)
     manifest = json.loads(next((ROOT / 'leaf/manifests').rglob('*.manifest.json')).read_text())
@@ -335,6 +349,14 @@ def check_linked_history(store, sid, neighbor):
     check_recovery(store, sid, neighbor, 'leaf')
     assert all(p.read_bytes() == before for p, before in parents.items())
     reset_display_index(store, sid)
+    shutil.copyfile(candidate, leaf)
+    assert recovery_bytes(manifest) == original, 'staging recovery should not require a display cache'
+    try:
+        recovery_bytes(dict(manifest, policy=dict(manifest['policy'], display_index_id=sid)))
+    except SystemExit as error:
+        assert 'Display index changed' in str(error)
+    else:
+        raise AssertionError('wrong recovery target accepted')
     outcome = subprocess.run([sys.executable, str(REPO / 'chat_codex_session.py'), str(leaf),
         '--output-root', str(ROOT / 'missing-base')], env=environment(store), capture_output=True, text=True)
     assert outcome.returncode and 'incomplete' in outcome.stderr
