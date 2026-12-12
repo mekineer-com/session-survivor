@@ -19,7 +19,7 @@ def publish_artifacts(
         raise ValueError("Source and output paths collide; refusing to overwrite the source.")
 
     output_root.mkdir(parents=True, exist_ok=True)
-    with (output_root / ".session-survivor-publish.lock").open("w") as lock:
+    with (output_root / ".session-survivor-publish.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:

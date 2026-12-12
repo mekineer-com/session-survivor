@@ -15,8 +15,9 @@ rewrite a referenced file or reset its index with this procedure. A parent
 may look standalone; check for references from active and archived rollouts.
 
 - **Moving on to a different task:** the default keeps the last turn's encrypted
-  reasoning. Even in that turn it can shorten displayed reasoning and replace
-  plain-text tool results with placeholders. The active span keeps its setup
+  reasoning. Even in that turn it can shorten displayed reasoning and custom
+  tool inputs (such as patches) and replace plain-text tool results with
+  placeholders. The active span keeps its setup
   records so Codex can tell which tools and instructions it already sent.
   Older counted rewinds are applied before filtering. The candidate omits
   the withdrawn turns and undo markers; the original backup keeps both.
@@ -75,7 +76,7 @@ test ! -e "$RUN/display-index-before.sqlite" || exit 1
 sqlite3 -bail -cmd '.timeout 5000' "$INDEX" ".backup '$RUN/display-index-before.sqlite'" || exit 1
 sqlite3 -bail -cmd '.timeout 5000' "$INDEX" <<SQL
 .parameter init
-.parameter set @thread_id '$SID'
+.parameter set @thread_id "'$SID'"
 BEGIN IMMEDIATE;
 DELETE FROM thread_items WHERE thread_id = @thread_id;
 DELETE FROM thread_realtime_items WHERE thread_id = @thread_id;
@@ -147,7 +148,7 @@ What it does:
 - keeps old chat text (`user` and `assistant`)
 - keeps old-history compacted row shells/messages
 - preserves the newest old-history checkpoint and native-tail checkpoints unchanged, and strips superseded older checkpoint bulk
-- drops old boundary-event spam from old history
+- keeps native turn boundaries except older legacy abort markers
 - keeps a native safe-compacted tail (`--safe-tail-turns`, default `1`)
 
 Native rewind to older checkpoints is unsupported after chat cleanup. Ordinary

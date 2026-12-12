@@ -19,7 +19,11 @@ class ArtifactPublishPreservationTest(unittest.TestCase):
                 (root / "manifests" / "manifest.json", b'{"complete":true}\n'),
             ]
             manifest = artifacts[-1][0]
+            root.mkdir()
+            lock = root / ".session-survivor-publish.lock"
+            lock.write_bytes(b"preserved")
             publish_artifacts(source, original, root, artifacts, manifest)
+            self.assertEqual(lock.read_bytes(), b"preserved")
             self.assertEqual([(path, path.read_bytes()) for path, _ in artifacts], artifacts)
             before = {path: (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_ctime_ns)
                       for path, _ in artifacts}
