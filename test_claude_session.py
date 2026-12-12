@@ -13,7 +13,7 @@ from chat_claude_session import (
     is_user_turn_start,
     safe_tail_start_index,
 )
-from compact_claude_session import (
+from claude_records import (
     backfill_assistant_models,
     compact_file_history_snapshot,
     compact_record,
@@ -94,8 +94,7 @@ class ClaudeSessionTest(unittest.TestCase):
         records = [row("assistant", "a", None, "prior", message_extra={"model": "claude-opus-4-6"}),
                    row("user", "s", "a", summary, isCompactSummary=True),
                    row("assistant", "b", "s", "reply", isMeta=True)]
-        args = SimpleNamespace(max_message_chars=80)
-        output = compact_chat_records(records, records, Path("session.jsonl"), args, defaultdict(int))
+        output = compact_chat_records(records, records, Path("session.jsonl"), defaultdict(int))
         backfill_assistant_models(output, records)
         self.assertEqual(output[1]["message"]["content"], summary)
         self.assertEqual(output[2]["message"]["model"], "claude-opus-4-6")

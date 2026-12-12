@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from artifact_publish import publish_artifacts
-from compact_claude_session import (
+from claude_records import (
     backfill_assistant_models,
     compact_record as compact_native_record,
     validate_claude_records,
@@ -22,7 +22,6 @@ from lineage import build_compaction_manifest
 
 
 DEFAULT_OUTPUT_ROOT = pathlib.Path("/home/marcos/apps-codex/session-survivor/outputs/claude-chat-resume")
-PLACEHOLDER = "[Compacted Claude chat message"
 COMMAND_WRAPPER_RE = re.compile(
     r"^\s*<command-name>.*?</command-name>\s*"
     r"<command-message>.*?</command-message>\s*"
@@ -44,12 +43,6 @@ def parse_args() -> argparse.Namespace:
         "--output-root",
         default=str(DEFAULT_OUTPUT_ROOT),
         help="Root directory for original/compacted/report outputs.",
-    )
-    parser.add_argument(
-        "--max-message-chars",
-        type=int,
-        default=2400,
-        help="Keep at most this many chars per merged chat message.",
     )
     parser.add_argument(
         "--safe-tail-turns",
@@ -79,23 +72,6 @@ def parse_args() -> argparse.Namespace:
 
 def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
-
-
-def is_existing_compaction_placeholder(text: str) -> bool:
-    return (
-        "\n... [Compacted Claude chat message; original length=" in text
-        and text.rstrip().endswith(" chars]")
-    )
-
-
-def shorten(text: str, max_chars: int) -> tuple[str, bool]:
-    if is_existing_compaction_placeholder(text):
-        return text, False
-    if len(text) <= max_chars:
-        return text, False
-    kept = text[:max_chars].rstrip()
-    compacted = f"{kept}\n... {PLACEHOLDER}; original length={len(text)} chars]"
-    return compacted, True
 
 
 def validate_jsonl_bytes(data: bytes) -> dict[str, int]:
@@ -373,7 +349,6 @@ def compact_chat_records(
     records: list[dict[str, Any]],
     session_records: list[dict[str, Any]],
     source: pathlib.Path,
-    args: argparse.Namespace,
     state: dict[str, int],
 ) -> list[dict[str, Any]]:
     compacted: list[dict[str, Any]] = []
@@ -421,12 +396,6 @@ def compact_chat_records(
             continue
 
         compact_summary = bool(obj.get("isCompactSummary")) or is_continuation_summary(text)
-
-        changed = False
-        if not compact_summary:
-            text, changed = shorten(text, args.max_message_chars)
-        if changed:
-            state["messages_truncated"] += 1
 
         timestamp = obj.get("timestamp")
         if not isinstance(timestamp, str) or not timestamp:
@@ -479,8 +448,6 @@ def compact_chat_records(
 
 def main() -> int:
     args = parse_args()
-    if args.max_message_chars < 80:
-        raise SystemExit("max-message-chars must be >= 80.")
     if args.safe_tail_turns < 0:
         raise SystemExit("safe-tail-turns must be >= 0.")
     if args.max_tail_tool_output_chars < 80:
@@ -512,7 +479,6 @@ def main() -> int:
         "dropped_non_chat_type": 0,
         "dropped_non_text": 0,
         "dropped_meta_noise": 0,
-        "messages_truncated": 0,
         "synthetic_uuid_assigned": 0,
         "synthetic_timestamp_assigned": 0,
         "kept_safe_tail_turns": 0,
@@ -537,14 +503,14 @@ def main() -> int:
                   if current_tail_start < len(current_records)
                   else next(idx for idx, row in enumerate(records) if row is leaf) + 1)
     if state.pop("_post_leaf_start_index", len(records)) < tail_start:
-        raise ValueError("Native post-leaf support precedes the requested tail; use a larger native tail or conservative compaction.")
+        raise ValueError("Native post-leaf support precedes the requested tail; use a larger native tail.")
     old_records = [row for idx, row in enumerate(records)
                    if idx < tail_start or (row.get("uuid") and roots[row["uuid"]] != current_root)]
     tail_records = [row for row in records[tail_start:]
                     if not row.get("uuid") or roots[row["uuid"]] == current_root]
     state["kept_safe_tail_turns"] = min(args.safe_tail_turns, sum(1 for obj in current_records if is_user_turn_start(obj)))
 
-    chat_rows = compact_chat_records(old_records, records, source, args, state)
+    chat_rows = compact_chat_records(old_records, records, source, state)
     tail_root = roots.get(next((row["uuid"] for row in tail_records if row.get("uuid")), None))
     tail_parent_uuid = next((row["uuid"] for row in reversed(chat_rows)
                              if row.get("uuid") and roots.get(row["uuid"]) == tail_root), None)
@@ -591,7 +557,6 @@ def main() -> int:
         "warnings": warnings,
         "policy": {
             "profile": "claude-chat-resume",
-            "max_message_chars": args.max_message_chars,
             "safe_tail_turns": args.safe_tail_turns,
             "max_tail_tool_output_chars": args.max_tail_tool_output_chars,
             "max_tail_file_history_entries": args.max_tail_file_history_entries,
@@ -618,7 +583,6 @@ def main() -> int:
     )
     manifest.setdefault("policy", {})
     manifest["policy"]["required_resume_identity"] = "uuid"
-    manifest["policy"]["max_message_chars"] = args.max_message_chars
     manifest["policy"]["safe_tail_turns"] = args.safe_tail_turns
     manifest["policy"]["max_tail_tool_output_chars"] = args.max_tail_tool_output_chars
     manifest["policy"]["max_tail_file_history_entries"] = args.max_tail_file_history_entries

@@ -1,58 +1,16 @@
-#!/usr/bin/env python3
+"""Native Claude record validation and recent-turn cleanup for chat_claude_session."""
 
 from __future__ import annotations
 
 import argparse
 import copy
-import hashlib
-import json
-import pathlib
-import sys
 from typing import Any
 
-from artifact_publish import publish_artifacts
-from lineage import build_compaction_manifest
 
-
-DEFAULT_OUTPUT_ROOT = pathlib.Path("/home/marcos/apps-codex/session-survivor/outputs/claude")
 TOOL_OUTPUT_PLACEHOLDER = "[Compacted Claude tool result"
 LOCAL_COMMAND_PLACEHOLDER = "[Compacted Claude local command"
 FILE_HISTORY_PLACEHOLDER = "[Compacted Claude file history"
 DEFAULT_ASSISTANT_MODEL = "claude-sonnet-4-6"
-
-
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Create conservative compacted copies of Claude Code JSONL session logs."
-    )
-    parser.add_argument("session", help="Path to a Claude session JSONL file.")
-    parser.add_argument(
-        "--output-root",
-        default=str(DEFAULT_OUTPUT_ROOT),
-        help="Root directory for original/compacted/report outputs.",
-    )
-    parser.add_argument(
-        "--max-tool-output-chars",
-        type=int,
-        default=400,
-        help="Keep at most this many chars of bulky tool-result or toolUseResult fields.",
-    )
-    parser.add_argument(
-        "--max-file-history-entries",
-        type=int,
-        default=8,
-        help="Keep at most this many tracked file backups per file-history snapshot.",
-    )
-    parser.add_argument(
-        "--show-summary",
-        action="store_true",
-        help="Print only a compact summary JSON to stdout.",
-    )
-    return parser.parse_args()
-
-
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
 
 
 def is_existing_compaction_placeholder(text: str) -> bool:
@@ -73,21 +31,6 @@ def shorten(text: str, max_chars: int, label: str) -> tuple[str, bool]:
     return compacted, True
 
 
-def validate_jsonl_bytes(data: bytes) -> dict[str, int]:
-    line_count = 0
-    for line_count, line in enumerate(data.splitlines(), 1):
-        json.loads(line)
-    return {"line_count": line_count}
-
-
-def relative_output_path(path: pathlib.Path) -> pathlib.Path:
-    parts = path.resolve().parts
-    if ".claude" in parts:
-        idx = parts.index(".claude")
-        return pathlib.Path(*parts[idx + 1 :])
-    return pathlib.Path(path.name)
-
-
 def compact_nested_strings(value: Any, max_chars: int, label: str, state: dict[str, int], counter_key: str) -> Any:
     if isinstance(value, list):
         return [compact_nested_strings(v, max_chars, label, state, counter_key) for v in value]
@@ -103,30 +46,6 @@ def compact_nested_strings(value: Any, max_chars: int, label: str, state: dict[s
                 out[key] = compact_nested_strings(field, max_chars, label, state, counter_key)
         return out
     return value
-
-
-def detect_project_root(records: list[dict[str, Any]]) -> pathlib.Path | None:
-    for item in records:
-        if not isinstance(item, dict):
-            continue
-        cwd = item.get("cwd")
-        if isinstance(cwd, str) and cwd.startswith("/"):
-            path = pathlib.Path(cwd).expanduser()
-            try:
-                return path.resolve()
-            except Exception:
-                return path
-    return None
-
-
-def anchor_digest(path: pathlib.Path) -> dict[str, Any]:
-    stat = path.stat()
-    data = path.read_bytes()
-    return {
-        "sha256": sha256_bytes(data),
-        "bytes": stat.st_size,
-        "mtime_ns": stat.st_mtime_ns,
-    }
 
 
 def compact_tool_use_result(value: Any, max_chars: int, state: dict[str, int]) -> Any:
@@ -353,144 +272,3 @@ def backfill_assistant_models(
             row["message"]["model"] = fallback
             changed += 1
     return changed
-
-
-def main() -> int:
-    args = parse_args()
-
-    source = pathlib.Path(args.session).expanduser().resolve()
-    if not source.exists():
-        raise SystemExit(f"Session file not found: {source}")
-    warnings: list[str] = []
-
-    output_root = pathlib.Path(args.output_root).expanduser().resolve()
-    rel = relative_output_path(source)
-    original_copy = output_root / "original" / rel
-    compacted_copy = output_root / "compacted" / rel
-    report_path = output_root / "reports" / rel.with_suffix(".report.json")
-    manifest_path = output_root / "manifests" / rel.with_suffix(".manifest.json")
-
-    original_bytes = source.read_bytes()
-    original_sha256 = sha256_bytes(original_bytes)
-    original_validation = validate_jsonl_bytes(original_bytes)
-
-    state = {
-        "thinking_blocks_removed": 0,
-        "tool_outputs_truncated": 0,
-        "local_command_truncated": 0,
-        "message_usage_compacted": 0,
-        "file_history_snapshots_compacted": 0,
-        "assistant_models_backfilled": 0,
-    }
-
-    records = [json.loads(line) for line in original_bytes.splitlines()]
-    project_root = detect_project_root(records)
-
-    anchor_sources: dict[str, str] = {}
-    anchor_hashes: dict[str, dict[str, Any]] = {}
-    anchor_missing: list[str] = []
-    for name in ("AGENTS.md", "HANDOFF.md", "CLAUDE.md"):
-        if project_root is None:
-            anchor_missing.append(name)
-            continue
-        candidate = project_root / name
-        try:
-            resolved = candidate.resolve()
-        except Exception:
-            resolved = candidate
-        if resolved.exists():
-            anchor_sources[name] = str(resolved)
-            anchor_hashes[name] = anchor_digest(resolved)
-        else:
-            anchor_missing.append(str(resolved))
-    if len(anchor_missing) == 3:
-        warnings.append("All anchor files missing (AGENTS.md, HANDOFF.md, CLAUDE.md).")
-
-    transformed = [compact_record(obj, args, state) for obj in records]
-    state["assistant_models_backfilled"] = backfill_assistant_models(transformed, records)
-    validate_claude_records(transformed)
-    compacted_bytes = b"".join(
-        (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-        for row in transformed
-    )
-    compacted_validation = validate_jsonl_bytes(compacted_bytes)
-    compacted_sha256 = sha256_bytes(compacted_bytes)
-    generated_at = transformed[-1].get("timestamp") if transformed else None
-
-    report = {
-        "source": str(source),
-        "original_copy": str(original_copy),
-        "compacted_copy": str(compacted_copy),
-        "original_sha256": original_sha256,
-        "compacted_sha256": compacted_sha256,
-        "original_bytes": len(original_bytes),
-        "compacted_bytes": len(compacted_bytes),
-        "bytes_saved": len(original_bytes) - len(compacted_bytes),
-        "original_lines": original_validation["line_count"],
-        "compacted_lines": compacted_validation["line_count"],
-        "manifest_path": str(manifest_path),
-        "changes": state,
-        "warnings": warnings,
-        "anchor_sources": anchor_sources,
-        "anchor_hashes": anchor_hashes,
-        "anchor_missing": anchor_missing,
-        "policy": {
-            "profile": "safe",
-            "max_tool_output_chars": args.max_tool_output_chars,
-            "max_file_history_entries": args.max_file_history_entries,
-            "strip_thinking_blocks": True,
-        },
-    }
-
-    manifest = build_compaction_manifest(
-        source=source,
-        original_copy=original_copy,
-        compacted_copy=compacted_copy,
-        report_path=report_path,
-        source_sha256=original_sha256,
-        compacted_sha256=compacted_sha256,
-        profile="claude-safe",
-        generated_at=generated_at,
-        original_lines=original_validation["line_count"],
-        compacted_lines=compacted_validation["line_count"],
-        bytes_saved=len(original_bytes) - len(compacted_bytes),
-        keep_last_turns=0,
-        max_replacement_records=0,
-    )
-
-    report_bytes = (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    manifest_bytes = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    publish_artifacts(
-        source,
-        original_bytes,
-        output_root,
-        [
-            (original_copy, original_bytes),
-            (compacted_copy, compacted_bytes),
-            (report_path, report_bytes),
-            (manifest_path, manifest_bytes),
-        ],
-        manifest_path,
-    )
-    if args.show_summary:
-        print(
-            json.dumps(
-                {
-                    "source": str(source),
-                    "bytes_saved": report["bytes_saved"],
-                    "changes": state,
-                    "warnings": warnings,
-                    "report_path": str(report_path),
-                    "manifest_path": str(manifest_path),
-                },
-                indent=2,
-                ensure_ascii=False,
-            )
-        )
-    else:
-        print(json.dumps(report, indent=2, ensure_ascii=False))
-    return 0
-
-
-if __name__ == "__main__":
-    sys.exit(main())

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import chat_claude_session as chat
-from compact_claude_session import validate_claude_records
+from claude_records import validate_claude_records
 
 
 def row(kind, uid, parent, text="fictional dialogue", **extra):
@@ -27,7 +27,7 @@ def candidate(records, turns=1):
         data = "".join(json.dumps(item) + "\n" for item in records)
         source.write_text(data)
         args = SimpleNamespace(session=str(source), output_root=str(root / "out"),
-                               max_message_chars=80, safe_tail_turns=turns,
+                               safe_tail_turns=turns,
                                max_tail_tool_output_chars=80,
                                max_tail_file_history_entries=8, show_summary=True)
         with patch.object(chat, "parse_args", return_value=args), contextlib.redirect_stdout(io.StringIO()):
@@ -193,11 +193,14 @@ class ChatPreservationTest(unittest.TestCase):
         self.assertEqual(output[2]["parentUuid"], "call-row")
         self.assertIn("Compacted Claude tool result", output[2]["message"]["content"][0]["content"])
 
-    def test_simple_linear_chat_still_compacts_and_invalid_references_refuse(self):
-        records = [row("user", "old", None, "x" * 500), row("assistant", "a", "old"),
+    def test_long_dialogue_survives_cleanup_and_invalid_references_refuse(self):
+        records = [row("user", "old", None, "x" * 5000 + " last question"),
+                   row("assistant", "a", "old", [{"type": "text", "text": "y" * 5000 + " last answer"}]),
                    row("user", "next", "a"), row("assistant", "reply", "next")]
         output, report = candidate(records)
-        self.assertIn("Compacted Claude chat message", output[0]["message"]["content"])
+        repeated, _ = candidate(output)
+        for before, after in zip(records, repeated, strict=True):
+            self.assertEqual(before["message"]["content"], after["message"]["content"])
         self.assertNotIn("native_history_preserved", report["changes"])
         broken = [*records, {"type": "system", "subtype": "compact_boundary", "uuid": "cb",
                             "parentUuid": None, "logicalParentUuid": "reply",

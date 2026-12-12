@@ -3,7 +3,7 @@ import unittest
 from collections import defaultdict
 from types import SimpleNamespace
 
-from compact_claude_session import compact_record, compact_tool_use_result, validate_claude_records
+from claude_records import compact_record, compact_tool_use_result, validate_claude_records
 
 
 def row(kind, uuid, parent, content):
@@ -11,7 +11,7 @@ def row(kind, uuid, parent, content):
             "message": {"role": kind, "content": content}}
 
 
-class ClaudeSafePreservationTest(unittest.TestCase):
+class ClaudeRecordPreservationTest(unittest.TestCase):
     def test_agent_settings_are_preserved_unchanged(self):
         for selection in ("fictional-alpha", "fictional-beta", ""):
             record = {"type": "agent-setting", "agentSetting": selection,

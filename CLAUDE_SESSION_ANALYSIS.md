@@ -53,7 +53,7 @@ Anthropic documents the [background-state locations](https://code.claude.com/doc
 - Attachments, system records, tool calls/results, snapshots and metadata
   may be ancestry dependencies. Text-only concatenation is not a native splice.
 
-The existing [`validate_claude_records`](compact_claude_session.py) checks
+The existing [`validate_claude_records`](claude_records.py) checks
 duplicate UUIDs, parent resolution/cycles, meaningful dialogue and tool-result
 ancestry. See [README's Claude profile](README.md#claude) for chat-only maintenance.
 
@@ -71,8 +71,7 @@ Two native selection records became zero; resume lost the persona and its
 personal memory injection. Preserve every selection at its original physical
 position during final assembly, including settings outside the native safe
 tail. Do not collapse selections, filter empty reset values, or duplicate rows
-already present in the tail. The conservative `compact_claude_session.py`
-already deep-copies these records unchanged and needs no implementation fix.
+already present in the tail.
 
 Regression checks cover settings before, inside and after the safe tail,
 multiple selections and an empty selection, tail sizes 0/1/oversized, truthful

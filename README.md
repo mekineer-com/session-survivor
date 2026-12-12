@@ -44,7 +44,6 @@ Current support:
   - `chat_grok_session.py`: verbatim old dialogue plus a native recent turn
   - offline backup/candidate only; see rewind limitation below
 - Claude JSONL
-  - `safe`
   - `chat-resume`
   - `--show-summary`
 - Codex JSONL
@@ -155,12 +154,6 @@ Grok normalizes custom summary rows to `synthetic_reason=unknown` on resume, so
 maintenance recognizes the stable provenance sentence as well as the original
 field. The localhost probe verifies summary loading and repeated maintenance.
 
-Claude `safe` profile reproduction (advanced):
-
-```sh
-./reproduce_claude_safe.sh /path/to/closed-claude-session.jsonl
-```
-
 Safe forensics workflow (Codex stuck / context-rot investigation):
 
 ```sh
@@ -172,9 +165,6 @@ tail -n 200 /path/to/rollout-*.jsonl.freeze | jq -r '.timestamp+" | "+.type'
 
 # 3) Error scan (avoid huge raw dumps)
 rg -n '"status":"failed"|"type":"error"|429|timeout|task_complete' /path/to/rollout-*.jsonl.freeze
-
-# 4) Prepare a candidate from the frozen snapshot
-python3 chat_codex_session.py /path/to/rollout-*.jsonl.freeze --show-summary
 ```
 
 ## What each script does
@@ -193,9 +183,6 @@ python3 chat_codex_session.py /path/to/rollout-*.jsonl.freeze --show-summary
   - keeps newest `--safe-tail-turns` turns, except compacted `replacement_history` is stripped so weekly summaries become visible on resume
   - writes candidate output only (no live swap automation)
   - supports `--latest`, `--summary-file`, `--speaker-name`, `--dry-run-only`, `--show-summary`, and `--show-lineage`
-- `compact_claude_session.py`
-  - legacy/advanced conservative Claude compactor
-  - currently `safe` only, plus `--show-summary`
 - `chat_claude_session.py`
   - recommended default for Claude live maintenance
   - aggressive Claude chat-only compactor intended for `/resume`
@@ -205,8 +192,6 @@ python3 chat_codex_session.py /path/to/rollout-*.jsonl.freeze --show-summary
   - checks Codex history mode and record format
 - `lineage.py`
   - provenance and parent/child session lineage helpers
-- `reproduce_claude_safe.sh`
-  - runs Claude `safe` against an explicitly selected closed session
 
 Codex model migration notes:
 
@@ -325,18 +310,6 @@ Runtime note:
 Format, fork recovery, session pointers and rewind backups:
 [`CLAUDE_SESSION_ANALYSIS.md`](CLAUDE_SESSION_ANALYSIS.md).
 
-Current `safe` trimming targets:
-
-- remove all `thinking` blocks from `message.content` (avoids signed-thinking compaction failures)
-- long `tool_result` string content
-- oversized known output-body fields inside `toolUseResult`; paths, IDs and unknown fields stay intact
-- oversized `system/local_command` content
-- reduce `message.usage` to core counters/tier
-- compact oversized `file-history-snapshot.trackedFileBackups` maps to a bounded entry set while preserving complete metadata for retained entries
-- per-run anchor digests from live project files:
-  - `AGENTS.md`, `HANDOFF.md`, `CLAUDE.md`
-  - report fields: `anchor_sources`, `anchor_hashes`, `anchor_missing`
-
 Claude chat-resume mode (`chat_claude_session.py`):
 
 - purpose:
@@ -347,7 +320,7 @@ Claude chat-resume mode (`chat_claude_session.py`):
   - native `agent-setting` records, unchanged and in source order, so named-agent selection survives cleanup
   - top-level `type in {user, assistant}`
   - `message.role`
-  - merged text content from string content or `message.content[*].type=text`
+  - dialogue text without a length cap, from strings or `message.content[*].type=text`
   - `timestamp`
   - `uuid` (chosen resume identity field)
   - lightweight envelope keys from each kept chat row when present:
@@ -362,7 +335,7 @@ Claude chat-resume mode (`chat_claude_session.py`):
   - preserves native compact summaries and recent dialogue verbatim
   - refuses duplicate UUIDs, broken parent/tool links, empty dialogue, source/output collisions, and changed sources
   - builds artifacts privately and publishes the manifest last
-  - repeat cleanup with unchanged settings retains earlier cleaned dialogue/summaries and separate segment roots; existing truncation placeholders are not shortened again
+  - repeat cleanup with unchanged settings retains earlier cleaned dialogue/summaries and separate segment roots
 - why `uuid` (not `parentUuid`):
   - controlled `claude -r <session_id> --fork-session -p` tests passed with `type+message+timestamp+uuid`
   - controlled tests also passed with `parentUuid`, but `uuid` is self-contained and does not depend on parent links to dropped records
@@ -376,9 +349,6 @@ Usage:
 ```sh
 # Build compacted chat-resume copy (does not swap live file by itself)
 python3 chat_claude_session.py /path/to/claude.jsonl
-
-# Optional: tighter per-message cap
-python3 chat_claude_session.py /path/to/claude.jsonl --max-message-chars 1600
 
 # Default keeps the newest native turn; set 0 only if you need pure chat-only output
 python3 chat_claude_session.py /path/to/claude.jsonl --safe-tail-turns 1
