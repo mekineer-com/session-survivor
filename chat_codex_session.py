@@ -205,18 +205,21 @@ def turn_boundary_type(obj: dict[str, Any]) -> str:
     return ""
 
 
-def is_user_turn(turn: list[dict[str, Any]]) -> bool:
-    for row in turn:
+def user_message_offsets(turn: list[dict[str, Any]]) -> list[int]:
+    """Count a prompt and its display event once, even when a turn contains follow-ups."""
+    prompts, display = [], []
+    for i, row in enumerate(turn):
         match row:
             case {"type": "event_msg", "payload": {"type": "user_message"}}:
-                return True
+                display.append(i)
             case {"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage"}}}:
-                return True
+                display.append(i)
             case {"type": "response_item", "payload": {"type": "message", "role": "user", "content": content}}:
-                # Older chat exports may have the message but no corresponding display event.
                 if not is_bootstrap_noise("user", extract_message_text(content)):
-                    return True
-    return False
+                    prompts.append(i)
+    if len(prompts) == len(display):
+        return [min(pair) for pair in zip(prompts, display)]
+    return prompts if len(prompts) > len(display) else display
 
 
 def split_session_objects(
@@ -236,9 +239,19 @@ def split_session_objects(
             while count:
                 if not turns:
                     raise SystemExit("Rewind exceeds recorded user turns; no cleanup candidate written.")
-                # An intervening compact belongs to the discarded history but doesn't count as a prompt.
-                if is_user_turn(turns.pop()):
-                    count -= 1
+                turn = turns.pop()
+                offsets = user_message_offsets(turn)
+                if count >= len(offsets):
+                    count -= len(offsets)
+                    continue
+                # The undo stops mid-turn. Keep its earlier messages but not the withdrawn answer.
+                kept = turn[:offsets[-count]]
+                for row in turn[offsets[-count]:]:
+                    if turn_boundary_type(row) == "task_complete":
+                        kept.append(dict(row, payload=dict(row["payload"], last_agent_message=None)))
+                        break
+                turns.append(kept)
+                break
             continue
         if event.get("type") == "task_started":
             turns.append([])
@@ -634,7 +647,7 @@ def main() -> int:
                 raise SystemExit(f"Invalid canonical item at line {index}")
 
     header_rows, turns, withdrawn = split_session_objects(records, apply_rewinds=not args.keep_current_span)
-    state["rewound_user_turns_removed"] = withdrawn
+    state["rewound_user_messages_removed"] = withdrawn
     if not turns:
         raise SystemExit("Input session has no task_started turns; refusing chat compaction output.")
     pre_boundary_rows = pre_boundary_payload_rows(header_rows)

@@ -94,8 +94,13 @@ class ChatCodexSessionTest(unittest.TestCase):
                 ask('{"agent_id":"withdraw two"}')
                 rows.append({"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 2}})
                 ask("keep last")
+                rows.pop()  # A correction arrived before the answer, in the same turn.
+                rows.extend([{"type": "response_item", "payload": {"type": "message", "role": "user",
+                             "content": [{"type": "input_text", "text": "withdraw correction"}]}},
+                             {"type": "event_msg", "payload": {"type": "task_complete",
+                              "last_agent_message": "withdraw reply"}}])
                 rows.extend(base[4:])  # A message without a display event.
-                rows.append({"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 1}})
+                rows.append({"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 2}})
                 if mode == "paginated":
                     for index, row in enumerate(rows):
                         row["ordinal"] = index
@@ -108,7 +113,7 @@ class ChatCodexSessionTest(unittest.TestCase):
                 self.assertNotIn("thread_rolled_back", result)
                 self.assertIn("Reply to keep first", result)
                 self.assertIn("Reply to keep last", result)
-                self.assertEqual(json.loads(paths[2].read_text())["changes"]["rewound_user_turns_removed"], 3)
+                self.assertEqual(json.loads(paths[2].read_text())["changes"]["rewound_user_messages_removed"], 4)
 
     def test_chat_tail_does_not_leave_an_empty_reasoning_record(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
