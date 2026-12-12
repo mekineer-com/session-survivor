@@ -382,7 +382,7 @@ class ChatCodexSessionTest(unittest.TestCase):
                     source.write_text("".join(json.dumps(row) + "\n" for row in rows))
                     self.assertEqual(run_candidate(args), 0)
                     manifest = json.loads(public_paths[3].read_text())
-                    self.assertIsNone(manifest["policy"]["max_replacement_records"])
+                    self.assertEqual(manifest["policy"]["history_mode"], mode)
                     candidate = public_paths[1]
                     for attempt in range(2):
                         output = [json.loads(line) for line in candidate.read_text().splitlines()]

@@ -12,9 +12,9 @@ from collections.abc import Iterable
 from itertools import chain
 from typing import Any
 
-from artifact_publish import publish_artifacts
+from artifact_publish import publish_candidate, validate_jsonl_bytes
 from codex_safety import codex_history_mode, core_format_warnings, display_index_id
-from lineage import build_compaction_manifest, describe_lineage
+from lineage import describe_lineage
 
 
 SESSION_ROOT = pathlib.Path(os.environ.get("CODEX_HOME", pathlib.Path.home() / ".codex")) / "sessions"
@@ -81,10 +81,6 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
 def latest_session(root: pathlib.Path) -> pathlib.Path:
     files = sorted(root.rglob("rollout-*.jsonl"))
     if not files:
@@ -141,13 +137,6 @@ def compact_record(obj: dict, args: argparse.Namespace, state: dict[str, int]) -
     else:
         return obj
     return dict(obj, payload=payload)
-
-
-def validate_jsonl_bytes(data: bytes) -> dict[str, int]:
-    line_count = 0
-    for line_count, line in enumerate(data.splitlines(), 1):
-        json.loads(line)
-    return {"line_count": line_count}
 
 
 def relative_output_path(path: pathlib.Path) -> pathlib.Path:
@@ -631,10 +620,10 @@ def main() -> int:
         raise SystemExit("Output path would overwrite the source; use a different --output-root.")
 
     original_bytes = source.read_bytes()
-    original_sha256 = sha256_bytes(original_bytes)
-    original_validation = validate_jsonl_bytes(original_bytes)
+    original_sha256 = hashlib.sha256(original_bytes).hexdigest()
     lines = original_bytes.splitlines(keepends=True)
     records = [json.loads(line) for line in lines]
+    original_lines = len(records)
     if not args.keep_current_span:
         del lines
 
@@ -752,17 +741,8 @@ def main() -> int:
         compacted_bytes = compacted_bytes + b"".join(lines[-len(safe_tail_rows):]) if split else original_bytes
         del lines
     compacted_validation = validate_jsonl_bytes(compacted_bytes)
-    compacted_sha256 = sha256_bytes(compacted_bytes)
-    generated_at = None
-    if safe_tail_rows:
-        generated_at = safe_tail_rows[-1].get("timestamp")
-    elif chat_rows:
-        generated_at = chat_rows[-1].get("timestamp")
-    elif header_rows:
-        generated_at = header_rows[-1].get("timestamp")
-
-    compacted_anchor_policy = "latest_replacement_history_preserved_older_stripped"
-    old_history_output_type = "chat-compacted-history(response_item.message + compacted(shells, latest preserved))"
+    compacted_sha256 = hashlib.sha256(compacted_bytes).hexdigest()
+    generated_at = output_rows[-1].get("timestamp")
     kept_boundaries = ["task_started", "task_complete", "context_compacted"] + (["turn_aborted"] if paginated else [])
     dropped_events = [] if paginated else ["turn_aborted"]
     synthetic_events = [] if paginated else ["user_message", "agent_message"]
@@ -778,8 +758,9 @@ def main() -> int:
         "original_bytes": len(original_bytes),
         "compacted_bytes": len(compacted_bytes),
         "bytes_saved": len(original_bytes) - len(compacted_bytes),
-        "original_lines": original_validation["line_count"],
+        "original_lines": original_lines,
         "compacted_lines": compacted_validation["line_count"],
+        "report_path": str(report_path),
         "manifest_path": str(manifest_path),
         "changes": state,
         "warnings": [],
@@ -788,64 +769,19 @@ def main() -> int:
             "profile": "codex-chat-resume-hybrid-safe-tail",
             "safe_tail_turns": len(tail_turns),
             "keep_current_span": args.keep_current_span,
-            "max_tool_input_chars": args.max_tool_input_chars,
-            "max_reasoning_chars": args.max_reasoning_chars,
-            "kept_roles": ["user", "assistant"],
+            "max_tool_input_chars": None if args.keep_current_span else args.max_tool_input_chars,
+            "max_reasoning_chars": None if args.keep_current_span else args.max_reasoning_chars,
             "active_setup_from_turn": span_start + 1,
-            "kept_compacted_anchor": compacted_anchor_policy,
             "chat_history_kept_boundary_event_types": kept_boundaries,
             "chat_history_dropped_event_types": dropped_events,
             "chat_history_synthetic_event_types": synthetic_events,
             "chat_history_kept_display_item_types": display_types,
             "display_index_reset_required_after_swap": reset_index,
             "display_index_id": index_id,
-            "safe_tail_kept_record_types": [
-                "event_msg",
-                "response_item",
-                "turn_context",
-                "world_state",
-                "token_usage_record",
-                "compacted",
-            ],
-            "output_record_types": [
-                "session_meta/header",
-                old_history_output_type,
-                "event_msg.item_completed(chat/compaction)" if paginated else "event_msg.user_message + event_msg.agent_message",
-                "safe-tail(native turn records)",
-            ],
         },
     }
 
-    manifest = build_compaction_manifest(
-        source=source,
-        original_copy=original_copy,
-        compacted_copy=compacted_copy,
-        report_path=report_path,
-        source_sha256=original_sha256,
-        compacted_sha256=compacted_sha256,
-        profile="codex-chat-resume-hybrid-safe-tail",
-        generated_at=generated_at,
-        original_lines=original_validation["line_count"],
-        compacted_lines=compacted_validation["line_count"],
-        bytes_saved=len(original_bytes) - len(compacted_bytes),
-        keep_last_turns=len(tail_turns),
-        max_replacement_records=None,
-        history_mode=history_mode,
-    )
-    manifest["policy"].update(report["policy"])
-    manifest["policy"]["compacted_replacement_history"] = "latest_native_checkpoint_preserved_older_stripped"
-    publish_artifacts(
-        source,
-        original_bytes,
-        output_root,
-        [
-            (original_copy, original_bytes),
-            (compacted_copy, compacted_bytes),
-            (report_path, (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8")),
-            (manifest_path, (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")),
-        ],
-        manifest_path,
-    )
+    publish_candidate(report, output_root, original_bytes, compacted_bytes, generated_at)
 
     if args.show_summary:
         print(

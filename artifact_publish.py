@@ -1,9 +1,43 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import pathlib
 import shutil
 import tempfile
+
+
+def validate_jsonl_bytes(data: bytes) -> dict[str, int]:
+    line_count = 0
+    for line_count, line in enumerate(data.splitlines(), 1):
+        json.loads(line)
+    return {"line_count": line_count}
+
+
+def publish_candidate(report: dict, output_root: pathlib.Path, original: bytes, candidate: bytes,
+                      generated_at: str | None) -> None:
+    """Publish the candidate and its recovery manifest from the same validated report."""
+    manifest = {
+        "version": 1,
+        "tool": "session-survivor",
+        "kind": "compaction_manifest",
+        "generated_at": generated_at,
+        "profile": report["policy"]["profile"],
+        "source": {"path": report["source"], "sha256": report["original_sha256"],
+                   "line_count": report["original_lines"]},
+        "artifacts": {"original_copy": report["original_copy"], "compacted_copy": report["compacted_copy"],
+                      "report": report["report_path"]},
+        "policy": report["policy"],
+        "result": {"compacted_sha256": report["compacted_sha256"], "compacted_line_count": report["compacted_lines"],
+                   "bytes_saved": report["bytes_saved"]},
+    }
+    manifest_path = pathlib.Path(report["manifest_path"])
+    publish_artifacts(pathlib.Path(report["source"]), original, output_root, [
+        (pathlib.Path(report["original_copy"]), original),
+        (pathlib.Path(report["compacted_copy"]), candidate),
+        (pathlib.Path(report["report_path"]), (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode()),
+        (manifest_path, (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode()),
+    ], manifest_path)
 
 
 def publish_artifacts(

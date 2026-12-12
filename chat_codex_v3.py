@@ -13,10 +13,10 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from artifact_publish import publish_artifacts
+from artifact_publish import publish_candidate, validate_jsonl_bytes
 from chat_codex_session import SESSION_ROOT, latest_session, relative_output_path, split_session_objects
 from codex_safety import codex_history_mode, core_format_warnings
-from lineage import build_compaction_manifest, describe_lineage
+from lineage import describe_lineage
 
 
 DEFAULT_OUTPUT_ROOT = pathlib.Path(
@@ -50,7 +50,6 @@ class WeekBlock:
     body: str
     start: date
     end: date
-    index: int
 
     @property
     def key(self) -> str:
@@ -70,21 +69,6 @@ class WeekBlock:
         if self.start.year != self.end.year:
             return value >= start or value <= end
         return start <= value <= end
-
-
-@dataclass
-class TurnInfo:
-    rows: list[dict[str, Any]]
-    start_dt: datetime
-    end_dt: datetime
-    start_ts: str
-    end_ts: str
-    model_context_window: int | None
-    collaboration_mode_kind: str | None
-
-    @property
-    def start_day(self) -> date:
-        return self.start_dt.date()
 
 
 @dataclass
@@ -154,17 +138,6 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def validate_jsonl_bytes(data: bytes) -> dict[str, int]:
-    line_count = 0
-    for line_count, line in enumerate(data.splitlines(), 1):
-        json.loads(line)
-    return {"line_count": line_count}
-
-
 def parse_iso_timestamp(ts: str | None) -> datetime | None:
     if not isinstance(ts, str) or not ts:
         return None
@@ -199,7 +172,7 @@ def infer_summary_file(source: pathlib.Path) -> pathlib.Path:
     return candidate
 
 
-def extract_turn_info(turn: list[dict[str, Any]], fallback_dt: datetime) -> TurnInfo:
+def extract_turn_info(turn: list[dict[str, Any]], fallback_dt: datetime) -> OldUnit:
     dts: list[datetime] = []
     model_context_window: int | None = None
     collaboration_mode_kind: str | None = None
@@ -221,12 +194,11 @@ def extract_turn_info(turn: list[dict[str, Any]], fallback_dt: datetime) -> Turn
     else:
         start_dt = fallback_dt
         end_dt = fallback_dt
-    return TurnInfo(
+    return OldUnit(
         rows=turn,
+        matchable=not any(is_authored_summary_row(row) for row in turn),
         start_dt=start_dt,
         end_dt=end_dt,
-        start_ts=dt_to_iso_z(start_dt),
-        end_ts=dt_to_iso_z(end_dt),
         model_context_window=model_context_window,
         collaboration_mode_kind=collaboration_mode_kind,
     )
@@ -292,18 +264,9 @@ def make_old_units(
         )
 
     for turn in old_turns:
-        info = extract_turn_info(turn, fallback_dt=fallback_dt)
-        units.append(
-            OldUnit(
-                rows=info.rows,
-                matchable=not any(is_authored_summary_row(row) for row in turn),
-                start_dt=info.start_dt,
-                end_dt=info.end_dt,
-                model_context_window=info.model_context_window,
-                collaboration_mode_kind=info.collaboration_mode_kind,
-            )
-        )
-        fallback_dt = info.end_dt
+        unit = extract_turn_info(turn, fallback_dt=fallback_dt)
+        units.append(unit)
+        fallback_dt = unit.end_dt
     return units
 
 
@@ -356,7 +319,7 @@ def parse_weekly_summaries(summary_text: str, anchor_year: int) -> list[WeekBloc
     current_year = anchor_year
     previous_start: date | None = None
     previous_end: date | None = None
-    for idx, (heading, body_lines) in enumerate(blocks):
+    for heading, body_lines in blocks:
         raw = SUMMARY_HEADER_RE.match(heading).group(1)
         start, end, current_year = parse_week_range(raw, current_year, previous_start)
         body = "\n".join(body_lines).strip()
@@ -372,7 +335,6 @@ def parse_weekly_summaries(summary_text: str, anchor_year: int) -> list[WeekBloc
                 body=body,
                 start=start,
                 end=end,
-                index=idx,
             )
         )
     return weeks
@@ -506,9 +468,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         raise ValueError("Source and output paths collide; use a fresh output root.")
 
     original_bytes = source.read_bytes()
-    original_sha256 = sha256_bytes(original_bytes)
-    original_validation = validate_jsonl_bytes(original_bytes)
+    original_sha256 = hashlib.sha256(original_bytes).hexdigest()
     records = [json.loads(line) for line in original_bytes.splitlines()]
+    original_lines = len(records)
     history_mode = codex_history_mode(records)
     if history_mode == "paginated":
         raise SystemExit("Weekly summary import is not supported for paginated histories; use chat_codex_session.py.")
@@ -631,7 +593,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         for row in out_rows
     )
     compacted_validation = validate_jsonl_bytes(compacted_bytes)
-    compacted_sha256 = sha256_bytes(compacted_bytes)
+    compacted_sha256 = hashlib.sha256(compacted_bytes).hexdigest()
 
     generated_at = None
     for row in reversed(out_rows):
@@ -640,7 +602,6 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             generated_at = ts
             break
 
-    manifest_path_value: str | None = None
     report = {
         "source": str(source),
         "summary_file": str(summary_file),
@@ -652,7 +613,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "original_bytes": len(original_bytes),
         "compacted_bytes": len(compacted_bytes),
         "bytes_saved": len(original_bytes) - len(compacted_bytes),
-        "original_lines": original_validation["line_count"],
+        "original_lines": original_lines,
         "compacted_lines": compacted_validation["line_count"],
         "manifest_path": None,
         "changes": {
@@ -671,8 +632,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "warnings": [],
         "policy": {
             "profile": PROFILE,
+            "history_mode": history_mode,
+            "summary_file": str(summary_file),
             "speaker_name": args.speaker_name,
-            "safe_tail_turns": args.safe_tail_turns,
+            "safe_tail_turns": len(tail_turns),
             "dry_run_only": bool(args.dry_run_only),
             "summary_format": "weekly-markdown-verbatim",
             "compacted_replacement_history": "stripped_to_activate_visible_weekly_summaries",
@@ -692,42 +655,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             )
 
     if not args.dry_run_only:
-        manifest = build_compaction_manifest(
-            source=source,
-            original_copy=original_copy,
-            compacted_copy=compacted_copy,
-            report_path=report_path,
-            source_sha256=original_sha256,
-            compacted_sha256=compacted_sha256,
-            profile=PROFILE,
-            generated_at=generated_at,
-            original_lines=original_validation["line_count"],
-            compacted_lines=compacted_validation["line_count"],
-            bytes_saved=len(original_bytes) - len(compacted_bytes),
-            keep_last_turns=args.safe_tail_turns,
-            max_replacement_records=0,
-            history_mode=history_mode,
-        )
-        manifest.setdefault("policy", {})
-        manifest["policy"]["summary_file"] = str(summary_file)
-        manifest["policy"]["speaker_name"] = args.speaker_name
-        manifest["policy"]["safe_tail_turns"] = args.safe_tail_turns
-        manifest["policy"]["synthetic_week_turn_rows"] = len(report["policy"]["synthetic_turn_shape"])
-        manifest["policy"]["compacted_replacement_history"] = "stripped_to_activate_visible_weekly_summaries"
-        manifest_path_value = str(manifest_path)
-        report["manifest_path"] = manifest_path_value
-        publish_artifacts(
-            source,
-            original_bytes,
-            output_root,
-            [
-                (original_copy, original_bytes),
-                (compacted_copy, compacted_bytes),
-                (report_path, (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8")),
-                (manifest_path, (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")),
-            ],
-            manifest_path,
-        )
+        report["manifest_path"] = str(manifest_path)
+        publish_candidate(report, output_root, original_bytes, compacted_bytes, generated_at)
     return report
 
 

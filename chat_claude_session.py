@@ -11,13 +11,12 @@ import sys
 from types import SimpleNamespace
 from typing import Any
 
-from artifact_publish import publish_artifacts
+from artifact_publish import publish_candidate, validate_jsonl_bytes
 from claude_records import (
     backfill_assistant_models,
     compact_record as compact_native_record,
     validate_claude_records,
 )
-from lineage import build_compaction_manifest
 
 
 DEFAULT_OUTPUT_ROOT = pathlib.Path("/home/marcos/apps-codex/session-survivor/outputs/claude-chat-resume")
@@ -67,17 +66,6 @@ def parse_args() -> argparse.Namespace:
         help="Print only a compact summary JSON to stdout.",
     )
     return parser.parse_args()
-
-
-def sha256_bytes(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
-
-
-def validate_jsonl_bytes(data: bytes) -> dict[str, int]:
-    line_count = 0
-    for line_count, line in enumerate(data.splitlines(), 1):
-        json.loads(line)
-    return {"line_count": line_count}
 
 
 def relative_output_path(path: pathlib.Path) -> pathlib.Path:
@@ -473,9 +461,9 @@ def main() -> int:
     manifest_path = output_root / "manifests" / rel.with_suffix(".manifest.json")
 
     original_bytes = source.read_bytes()
-    original_sha256 = sha256_bytes(original_bytes)
-    original_validation = validate_jsonl_bytes(original_bytes)
+    original_sha256 = hashlib.sha256(original_bytes).hexdigest()
     records = [json.loads(line) for line in original_bytes.splitlines()]
+    original_lines = len(records)
     validate_claude_records(records)
 
     state = {
@@ -543,7 +531,7 @@ def main() -> int:
         for row in compacted
     )
     compacted_validation = validate_jsonl_bytes(compacted_bytes)
-    compacted_sha256 = sha256_bytes(compacted_bytes)
+    compacted_sha256 = hashlib.sha256(compacted_bytes).hexdigest()
     generated_at = compacted[-1].get("timestamp") if compacted else None
 
     report = {
@@ -555,14 +543,15 @@ def main() -> int:
         "original_bytes": len(original_bytes),
         "compacted_bytes": len(compacted_bytes),
         "bytes_saved": len(original_bytes) - len(compacted_bytes),
-        "original_lines": original_validation["line_count"],
+        "original_lines": original_lines,
         "compacted_lines": compacted_validation["line_count"],
+        "report_path": str(report_path),
         "manifest_path": str(manifest_path),
         "changes": state,
         "warnings": warnings,
         "policy": {
             "profile": "claude-chat-resume",
-            "safe_tail_turns": args.safe_tail_turns,
+            "safe_tail_turns": state["kept_safe_tail_turns"],
             "max_tail_tool_output_chars": args.max_tail_tool_output_chars,
             "max_tail_file_history_entries": args.max_tail_file_history_entries,
             "required_resume_identity": "uuid",
@@ -571,40 +560,7 @@ def main() -> int:
         },
     }
 
-    manifest = build_compaction_manifest(
-        source=source,
-        original_copy=original_copy,
-        compacted_copy=compacted_copy,
-        report_path=report_path,
-        source_sha256=original_sha256,
-        compacted_sha256=compacted_sha256,
-        profile="claude-chat-resume",
-        generated_at=generated_at,
-        original_lines=original_validation["line_count"],
-        compacted_lines=compacted_validation["line_count"],
-        bytes_saved=len(original_bytes) - len(compacted_bytes),
-        keep_last_turns=args.safe_tail_turns,
-        max_replacement_records=0,
-    )
-    manifest.setdefault("policy", {})
-    manifest["policy"]["required_resume_identity"] = "uuid"
-    manifest["policy"]["safe_tail_turns"] = args.safe_tail_turns
-    manifest["policy"]["max_tail_tool_output_chars"] = args.max_tail_tool_output_chars
-    manifest["policy"]["max_tail_file_history_entries"] = args.max_tail_file_history_entries
-    report_bytes = (json.dumps(report, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    manifest_bytes = (json.dumps(manifest, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
-    publish_artifacts(
-        source,
-        original_bytes,
-        output_root,
-        [
-            (original_copy, original_bytes),
-            (compacted_copy, compacted_bytes),
-            (report_path, report_bytes),
-            (manifest_path, manifest_bytes),
-        ],
-        manifest_path,
-    )
+    publish_candidate(report, output_root, original_bytes, compacted_bytes, generated_at)
 
     if args.show_summary:
         print(
