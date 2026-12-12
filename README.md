@@ -236,7 +236,7 @@ Session markers:
   - recommended default for Codex live maintenance
   - Codex hybrid chat extractor for resume: chat-only old history + native safe tail
   - preserves the newest compacted checkpoint unchanged, including all user messages and native memory, and strips superseded older checkpoint bulk
-  - applies Codex `safe` trimming to the recent tail but keeps its reasoning records intact
+  - keeps encrypted reasoning in the recent tail; displayed reasoning and tool results can still be trimmed
   - supports `--latest`, `--show-summary`, and `--show-lineage`
 - `chat_codex_v3.py`
   - dated-summary-driven Codex continuity rewrite (consumes LLM-authored summaries)

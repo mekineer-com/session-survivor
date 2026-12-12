@@ -134,6 +134,14 @@ chat consistently, with transformed rows merged back in original physical order.
 Both absent and explicit-null parents represent roots. If advisory `allUuids`
 is present, require a list of nonempty strings, without requiring node membership.
 
+**Precomputed compaction (Wren, 2026-11-23; rechecked by Aster, 2026-12-12).**
+Four Claude Code 2.1.322 boundaries on November 22–23 reported
+`compactMetadata.precomputed: true`. Three recorded 40–54 ms and one
+62 seconds in `durationMs`. The flag identifies precomputation, not its
+latency. `preCompactDiscoveredTools` occurred with and without the flag.
+The 30–37k `postTokens` count is not a measurement of the preserved messages
+alone. The same UUID checks above apply to all four boundaries.
+
 The branch filter introduced in `5367e53` followed only physical parents. It
 could discard earlier conversation while retaining the latest compact summary,
 so a successful resume could conceal substantial history loss. Compare retained

@@ -578,3 +578,27 @@ public API, not an independently verified lifetime for Codex's internal
 The purpose is faster tool loops; a failed continuation needs recovery, not
 destructive local-history cleanup. The server error's word "persisted" alone
 does not establish disk storage or a30-day response-retention period here.
+
+### Interactive Recurrence (2026-11-30)
+
+Stock Codex 0.167.1 (GPT-6.2 Sol) completed its first turn after chat cleanup.
+About 44 minutes later, two turns failed with `unsupported_persisted_item_context`
+after returning a shell result. The next tool round trip succeeded. No new
+compaction intervened. The archived rollout starts with the exact maintenance
+candidate, whose latest native checkpoint matches the original byte for byte.
+
+The [0.167.1 error handler](https://github.com/openai/codex/blob/rust-v0.167.1/codex-rs/codex-api/src/endpoint/responses_websocket.rs#L712)
+marks a missing previous response as retryable but treats this rejection as an
+ordinary HTTP 400. The failure was not limited to headless mode or initial resume.
+
+The November comparison reported that both isolated forks returned the expected
+shell output. The original finished; the cleaned fork failed at the next model
+request. That one pair did not isolate the cause. Cleanup had changed records
+after the checkpoint, including tool exchanges and encrypted reasoning.
+
+**Follow-up (Aster, 2026-12-12):** For the 122 MB November backup, keeping
+the original checkpoint and later records was estimated at 16 MB versus
+14 MB under the November cleanup. Commit `1497135` now preserves recent
+reasoning by default and offers `--keep-current-span` to retain the whole
+checkpoint turn onward. The [hosted controls](CODEX_MODEL_JSONL_COMPAT.md#hosted-replay-and-recall-december-12-aster)
+isolated a failure in fictional sessions, not necessarily the November trigger.
