@@ -1,6 +1,6 @@
 # Codex JSONL model compatibility
 
-Last verified: 2026-09-04
+Last investigated: 2026-12-11 (Aster)
 
 ## Stable loader contract
 
@@ -11,6 +11,38 @@ All models checked so far keep the core records used by `chat_codex_session.py`:
 - chat messages: `response_item.payload.type == "message"` and `role in {user, assistant}`
 
 Unknown fields are preserved in the native safe tail because `compact_record()` deep-copies records and edits only known heavy fields.
+
+## Astra 6.2 to 6.3 / Codex CLI 0.167.1 to 0.177.3
+
+**Display passed; resumed model input differed after chat cleanup.** On the
+first completed 6.3 High turn of an existing legacy thread, the turn boundaries,
+chat records and reported 828,400-token window remained intact. We observed
+`response_item.additional_tools`, `response_item.configuration_update` (High)
+and a model field in `token_usage_record`. Both response types were already
+defined in [0.167.1](https://github.com/openai/codex/blob/rust-v0.167.1/codex-rs/protocol/src/models.rs);
+their appearance here does not establish a model-specific format change.
+
+**Disposable controls, not personal sessions.** Using the loopback provider
+from `probe_codex_chat.py`, start a native 6.2 Low turn, compact, then run
+two High turns (stay on 6.2 or switch to 6.3). Resume each branch in an empty
+store with the same prompt. Compare both displayed chat and the **entire**
+outgoing `input` array, normalizing generated message IDs and temporary home
+paths. The existing probe's single post-checkpoint turn missed this difference.
+
+- In both legacy and paginated mode, 0.177.3 sent one tool list on untouched
+  resume and two identical lists after default cleanup (20,644 serialized bytes
+  per list in this fixture). This happened with both model selections.
+  Removing only `world_state` reproduced duplication; dropping only the earlier
+  standalone `additional_tools` row did not. On 0.167.1 with 6.2, cleanup
+  repeated setup text but not a tool list.
+- Combining the cleaned prefix with the original checkpoint and **all later
+  rows** matched the untouched input in all six comparisons. This supports the
+  [deferred checkpoint boundary](CODEX_SESSION_ANALYSIS.md#interactive-recurrence-2026-11-30);
+  it is not implemented. Keeping just the last turn is not equivalent.
+- This measures CLI replay, not hosted inference, billing or the earlier HTTP
+  400. The local provider did not natively emit the effort update; a separate
+  injected control did not forward it in either branch. A hosted 6.3 compact
+  and resume remains unverified.
 
 ## `gpt-6-astra` / Codex CLI `0.153.3`
 
