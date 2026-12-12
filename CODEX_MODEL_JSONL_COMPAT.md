@@ -1,6 +1,6 @@
 # Codex JSONL model compatibility
 
-Last investigated: 2026-12-11 (Aster)
+Last investigated: 2026-12-12 (Aster)
 
 ## Stable loader contract
 
@@ -41,8 +41,43 @@ paths. The existing probe's single post-checkpoint turn missed this difference.
   it is not implemented. Keeping just the last turn is not equivalent.
 - This measures CLI replay, not hosted inference, billing or the earlier HTTP
   400. The local provider did not natively emit the effort update; a separate
-  injected control did not forward it in either branch. A hosted 6.3 compact
-  and resume remains unverified.
+  injected control did not forward it in either branch. Restoring just
+  `world_state` stopped duplicate tools but left out a model-switch developer
+  message in both formats.
+
+### Hosted replay and recall (December 12, Aster)
+
+Stock 0.177.3, GPT-6.3 Astra High, Session Survivor `03473dc`. Two new
+fictional threads (paginated and legacy), native compact, then multiple turns.
+End with a calculation based on one tool result and confirm the final turn
+contains an encrypted reasoning record. Close the client. Resume each variant
+in a fresh store, read a new job card with one tool call, and check the answer
+**after** the tool result. All 26 trials returned a tool result; six then
+failed with `unsupported_persisted_item_context`.
+
+| Variant | Completed / attempted |
+| --- | ---: |
+| Default chat cleanup, final reasoning record stripped of encrypted content | 0/4 |
+| Default plus post-checkpoint world state | 0/2 |
+| Default plus original final reasoning record | 4/4 |
+| Both additions | 2/2 |
+| Default minus the whole stripped reasoning record | 3/3 |
+| Original last turn, original span, or untouched file | 9/9 |
+| Original span minus reasoning, or default with no final reasoning record to strip | 2/2 |
+
+Restoring just `encrypted_content` was the only parsed field difference in
+the matched default/retained pairs (+3,899 and +4,431 bytes). The incomplete
+record is the strongest explanation **for these fixtures**, not proof of
+the cause of every past 400. The unrelated file aggregation task also failed
+under default cleanup in both formats. No billing inference from byte counts.
+
+On the paginated continuation task, untouched and full-span copies scored
+14/14 twice each. Keeping just final reasoning scored 12/14 twice, as did
+keeping it with world state: both facts available only in an earlier tool
+result were lost. The updated ticket, rationale, new route calculation and
+unrelated sort survived. The final tool result was a list, which the current
+string-only placeholder logic leaves intact. This is not evidence that
+reasoning can recover a removed tool result. No personal sessions were used.
 
 ## `gpt-6-astra` / Codex CLI `0.153.3`
 
