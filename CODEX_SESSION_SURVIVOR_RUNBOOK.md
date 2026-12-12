@@ -9,9 +9,16 @@ MEGA.
 Use `chat_codex_session.py` unless reviewed, authored summaries require the v3
 flow documented in `README.md`.
 
+**Standalone files only.** A newer revert or fork can link files via
+`session_meta.payload.history_base`. Keep the whole chain together. Do not
+rewrite a referenced file or reset its index with this procedure. A parent
+may look standalone; check for references from active and archived rollouts.
+
 - **Moving on to a different task:** the default keeps the last turn's encrypted
   reasoning. Even in that turn it can shorten displayed reasoning and replace
   plain-text tool results with placeholders. Setup may repeat on resume.
+  Older counted rewinds are applied before filtering. The candidate omits
+  the withdrawn turns and undo markers; the original backup keeps both.
 - **Continuing unfinished work:** add `--keep-current-span` to step 3. It preserves
   the newest checkpoint turn through the end, byte for byte. After a rewind or
   if the newest checkpoint is missing or unusable, it keeps the entire file.
@@ -39,7 +46,7 @@ python3 chat_codex_session.py "$TARGET" --output-root "$RUN" --show-summary
    - candidate parses line by line as JSON
    - its first row retains the target session ID
    - existing authored summary rows remain
-   - the latest native checkpoint payload is unchanged, including all messages, encrypted memory and paired metadata
+   - the latest surviving native checkpoint payload is unchanged, including all messages, encrypted memory and paired metadata
 5. Keep the full original in the run's `original/` tree. Copy the candidate to a
    temporary file beside the live target, validate it again, then rename it over
    the target. A same-directory rename is the atomic swap.

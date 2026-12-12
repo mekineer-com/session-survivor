@@ -205,26 +205,45 @@ def turn_boundary_type(obj: dict[str, Any]) -> str:
     return ""
 
 
-def split_session_objects(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]]]:
-    """Split records into pre-turn header rows and turn groups keyed by task_started."""
+def is_user_turn(turn: list[dict[str, Any]]) -> bool:
+    for row in turn:
+        match row:
+            case {"type": "event_msg", "payload": {"type": "user_message"}}:
+                return True
+            case {"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage"}}}:
+                return True
+            case {"type": "response_item", "payload": {"type": "message", "role": "user", "content": content}}:
+                # Older chat exports may have the message but no corresponding display event.
+                if not is_bootstrap_noise("user", extract_message_text(content)):
+                    return True
+    return False
+
+
+def split_session_objects(
+    records: list[dict[str, Any]], *, apply_rewinds: bool
+) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]], int]:
+    """Resolve counted undos on native turns, before filtering can change what they count."""
     header: list[dict[str, Any]] = []
     turns: list[list[dict[str, Any]]] = []
-    current: list[dict[str, Any]] | None = None
-
+    withdrawn = 0
     for obj in records:
-        if turn_boundary_type(obj) == "task_started":
-            if current is not None:
-                turns.append(current)
-            current = [obj]
+        event = obj.get("payload", {}) if obj.get("type") == "event_msg" else {}
+        if apply_rewinds and event.get("type") == "thread_rolled_back":
+            count = event.get("num_turns")
+            if type(count) is not int or count < 1:
+                raise SystemExit("Invalid rewind count; no cleanup candidate written.")
+            withdrawn += count
+            while count:
+                if not turns:
+                    raise SystemExit("Rewind exceeds recorded user turns; no cleanup candidate written.")
+                # An intervening compact belongs to the discarded history but doesn't count as a prompt.
+                if is_user_turn(turns.pop()):
+                    count -= 1
             continue
-        if current is None:
-            header.append(obj)
-        else:
-            current.append(obj)
-
-    if current is not None:
-        turns.append(current)
-    return header, turns
+        if event.get("type") == "task_started":
+            turns.append([])
+        (turns[-1] if turns else header).append(obj)
+    return header, turns, withdrawn
 
 
 def pre_boundary_payload_rows(header: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -614,7 +633,8 @@ def main() -> int:
             if obj.get("type") == "event_msg" and payload.get("type") == "item_completed" and not isinstance(payload.get("item"), dict):
                 raise SystemExit(f"Invalid canonical item at line {index}")
 
-    header_rows, turns = split_session_objects(records)
+    header_rows, turns, withdrawn = split_session_objects(records, apply_rewinds=not args.keep_current_span)
+    state["rewound_user_turns_removed"] = withdrawn
     if not turns:
         raise SystemExit("Input session has no task_started turns; refusing chat compaction output.")
     pre_boundary_rows = pre_boundary_payload_rows(header_rows)

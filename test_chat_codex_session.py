@@ -68,6 +68,48 @@ def run_candidate(args) -> int:
 
 
 class ChatCodexSessionTest(unittest.TestCase):
+    def test_rewind_removes_only_withdrawn_turns_before_filtering(self) -> None:
+        for mode in ("legacy", "paginated"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                source, _, args, paths = candidate_fixture(Path(directory))
+                base = [json.loads(line) for line in source.read_bytes().splitlines()]
+                rows = [{"type": "session_meta", "payload": {"history_mode": mode}}]
+
+                def ask(text):
+                    user = {"type": "user_message", "message": text} if mode == "legacy" else {
+                        "type": "item_completed", "item": {"type": "UserMessage", "text": text}}
+                    rows.extend([
+                        base[0].copy(), {"type": "event_msg", "payload": user},
+                        {"type": "response_item", "payload": {"type": "message", "role": "user",
+                         "content": [{"type": "input_text", "text": text}]}},
+                        {"type": "response_item", "payload": {"type": "message", "role": "assistant",
+                         "content": [{"type": "output_text", "text": "Reply to " + text}]}},
+                        base[3].copy(),
+                    ])
+
+                ask("keep first")
+                ask("withdraw one")
+                rows.extend([base[0].copy(), {"type": "compacted", "payload": {"message": "withdraw checkpoint"}},
+                             base[3].copy()])
+                ask('{"agent_id":"withdraw two"}')
+                rows.append({"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 2}})
+                ask("keep last")
+                rows.extend(base[4:])  # A message without a display event.
+                rows.append({"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 1}})
+                if mode == "paginated":
+                    for index, row in enumerate(rows):
+                        row["ordinal"] = index
+                source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                self.assertEqual(run_candidate(args), 0)
+                self.assertEqual(paths[0].read_bytes(), source.read_bytes())
+                result = paths[1].read_text()
+                self.assertNotIn("withdraw", result)
+                self.assertNotIn("Answer 1", result)
+                self.assertNotIn("thread_rolled_back", result)
+                self.assertIn("Reply to keep first", result)
+                self.assertIn("Reply to keep last", result)
+                self.assertEqual(json.loads(paths[2].read_text())["changes"]["rewound_user_turns_removed"], 3)
+
     def test_chat_tail_does_not_leave_an_empty_reasoning_record(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             source, _, args, paths = candidate_fixture(Path(directory))

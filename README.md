@@ -32,8 +32,8 @@ before shortening older summaries or treating file size as a measure of memory.
 
 This repo is actively used script tooling, not a packaged release.
 
-**Codex formats:** `chat_codex_session.py` preserves native conversation display
-in both legacy and paginated histories. Paginated candidates require a
+**Codex formats:** `chat_codex_session.py` targets standalone legacy and paginated
+histories. Do not clean linked rollout files individually. Paginated candidates require a
 [per-thread display-index reset after replacement](CODEX_SESSION_SURVIVOR_RUNBOOK.md#paginated-display-index).
 Older damaged files need verified-backup repair; rerunning cleanup cannot invent
 discarded records. Weekly-summary import and advanced semantic `resume` remain
@@ -310,6 +310,7 @@ Use this order:
 - strips older old-history `payload.replacement_history` because it is superseded bulk
 - keeps a native safe-compacted recent tail (`--safe-tail-turns`, default `1`)
 - for unfinished work, use `--keep-current-span` instead: only clean turns before the latest native checkpoint turn. Everything from that turn onward stays byte-for-byte intact. A rewind or no usable checkpoint means no reduction.
+- default cleanup applies existing `thread_rolled_back` events before filtering; withdrawn turns remain only in the backup
 - does not preserve native rewind to older checkpoints; ordinary continuation is the supported path
 - max chat message cap defaults to `--max-message-chars 20000` (to avoid truncating weekly-summary blocks)
 - drops old boundary-event spam from the historical section
