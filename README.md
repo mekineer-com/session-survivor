@@ -32,9 +32,10 @@ before shortening older summaries or treating file size as a measure of memory.
 
 This repo is actively used script tooling, not a packaged release.
 
-**Codex formats:** `chat_codex_session.py` targets standalone legacy and paginated
-histories. Do not clean linked rollout files individually. Paginated candidates require a
-[per-thread display-index reset after replacement](CODEX_SESSION_SURVIVOR_RUNBOOK.md#paginated-display-index).
+**Codex formats:** `chat_codex_session.py` handles legacy and paginated histories.
+After a fork or revert, clean only the current file in its original store, never
+a file another history references. Follow the [file-specific display reset](CODEX_SESSION_SURVIVOR_RUNBOOK.md#paginated-display-index)
+and [recovery steps](CODEX_SESSION_SURVIVOR_RUNBOOK.md#recovery-after-new-work).
 Older damaged files need verified-backup repair; rerunning cleanup cannot invent
 discarded records. Weekly-summary import is legacy-only.
 

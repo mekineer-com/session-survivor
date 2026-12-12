@@ -2,6 +2,107 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
+import json
+from pathlib import Path
+import sqlite3
+import subprocess
+from uuid import UUID
+
+
+def recovery_bytes(manifest: dict) -> bytes:
+    """Restore the exact original prefix, retaining only proven append-only work."""
+    target = Path(manifest["source"]["path"])
+    paginated = manifest["policy"].get("history_mode") == "paginated"
+    if paginated and display_index_id(target) != manifest["policy"]["display_index_id"]:
+        raise SystemExit("Display index changed; stop recovery.")
+    artifacts = manifest["artifacts"]
+    original = Path(artifacts["original_copy"]).read_bytes()
+    candidate = Path(artifacts["compacted_copy"]).read_bytes()
+    if (sha256(original).hexdigest() != manifest["source"]["sha256"] or
+            sha256(candidate).hexdigest() != manifest["result"]["compacted_sha256"]):
+        raise SystemExit("Backup or candidate hash mismatch; stop recovery.")
+    live = target.read_bytes()
+    if not live.startswith(candidate):
+        raise SystemExit("History is not an append to this candidate; stop recovery.")
+    if len(live) == len(candidate):
+        return original
+    if not all(data.endswith(b"\n") for data in (original, candidate, live)):
+        raise SystemExit("Incomplete record boundary; stop recovery.")
+    if paginated:
+        last = original.rfind(b"\n", 0, -1) + 1
+        ordinal = json.loads(original[last:])["ordinal"]
+    suffix = live[len(candidate):]
+    for line in suffix.splitlines():
+        row = json.loads(line)
+        if row["type"] in ("session_meta", "compacted") or (
+            row["type"] == "event_msg" and row["payload"].get("type") == "thread_rolled_back"
+        ):
+            raise SystemExit("New history boundary after cleanup; stop recovery.")
+        if paginated:
+            if type(row.get("ordinal")) is not int or row["ordinal"] <= ordinal:
+                raise SystemExit("Appended records overlap the original; stop recovery.")
+            ordinal = row["ordinal"]
+    return original + suffix
+
+
+def _rollout_header(path: Path) -> dict:
+    if path.suffix == ".zst":
+        with subprocess.Popen(["zstd", "-qdc", str(path)], stdout=subprocess.PIPE) as proc:
+            line = proc.stdout.readline()
+    else:
+        with path.open("rb") as source:
+            line = source.readline()
+    if not line:
+        raise SystemExit(f"Cannot check rollout links in {path}")
+    return json.loads(line)["payload"]
+
+
+def display_index_id(source: Path) -> str:
+    """Check the local store before a swap. Reverts keep the session ID but get a new file ID."""
+    source = source.resolve()
+    store = next((p.parent for p in source.parents if p.name in ("sessions", "archived_sessions")), None)
+    meta = _rollout_header(source)
+    sid = str(UUID(meta["id"]))
+    if store is None or not source.name.startswith("rollout-"):
+        if meta.get("history_base"):
+            raise SystemExit("Check a linked rollout in its original Codex store, not a detached copy.")
+        return sid
+
+    index_id = str(UUID(source.stem[-36:]))
+    bases = {}
+    for directory in (store / "sessions", store / "archived_sessions"):
+        for path in directory.rglob("rollout-*.jsonl*"):
+            if not path.name.endswith((".jsonl", ".jsonl.zst")):
+                continue
+            key = path.name.removesuffix(".zst").removesuffix(".jsonl")[-36:]
+            base = _rollout_header(path).get("history_base")
+            if base and base["thread_id"] == index_id:
+                raise SystemExit(f"Cannot clean a file referenced by {path}. Leave the earlier file intact.")
+            bases[key] = base
+
+    current = None
+    if (store / "state_5.sqlite").exists():
+        with sqlite3.connect((store / "state_5.sqlite").as_uri() + "?mode=ro", uri=True) as db:
+            current = db.execute("SELECT rollout_path FROM threads WHERE id = ?", (sid,)).fetchone()
+    if current and Path(current[0]).resolve() != source:
+        raise SystemExit("Not the current file for this session.")
+    if meta.get("history_base"):
+        # Codex cannot rebuild missing ancestor display rows by resuming the newest file.
+        index = store / "thread_history_1.sqlite"
+        if not current or not index.is_file():
+            raise SystemExit("Linked cleanup requires the original Codex store and display index.")
+        with sqlite3.connect(index.as_uri() + "?mode=ro", uri=True) as db:
+            base = meta["history_base"]
+            while base:
+                parent = base["thread_id"]
+                row = db.execute("SELECT next_rollout_byte_offset FROM thread_history_projection_state "
+                                 "WHERE thread_id = ?", (parent,)).fetchone()
+                if parent not in bases or not row or row[0] < base["end_byte_offset"]:
+                    raise SystemExit("An earlier rollout or its display index is incomplete. Do not swap.")
+                base = bases.pop(parent)
+    return index_id
+
 
 def codex_history_mode(records: list[dict]) -> str:
     meta = next((row.get("payload") for row in records if row.get("type") == "session_meta"), {})

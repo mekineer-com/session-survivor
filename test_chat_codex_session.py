@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 from chat_codex_session import compact_chat_records, compact_old_turn, compact_record, main, preserve_compacted_replacement_history, strip_compacted_replacement_history
 from export_codex_summary_source import collect_rows
+from codex_safety import recovery_bytes
 
 
 def candidate_fixture(root: Path):
@@ -66,6 +67,28 @@ def run_candidate(args) -> int:
 
 
 class ChatCodexSessionTest(unittest.TestCase):
+    def test_recovery_requires_verified_append_only_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, _, args, paths = candidate_fixture(Path(directory))
+            self.assertEqual(run_candidate(args), 0)
+            manifest = json.loads(paths[3].read_text())
+            original, candidate = paths[0].read_bytes(), paths[1].read_bytes()
+            source.write_bytes(candidate)
+            self.assertEqual(recovery_bytes(manifest), original)
+            for edit in (candidate[1:], candidate + b'{"type":"compacted"}\n',
+                         candidate + b'{"type":"event_msg","payload":{"type":"thread_rolled_back"}}\n'):
+                source.write_bytes(edit)
+                with self.assertRaises(SystemExit):
+                    recovery_bytes(manifest)
+                self.assertEqual(source.read_bytes(), edit)
+            source.write_bytes(candidate)
+            for path in paths[:2]:
+                data = path.read_bytes()
+                path.write_bytes(data + b"changed")
+                with self.assertRaisesRegex(SystemExit, "hash mismatch"):
+                    recovery_bytes(manifest)
+                path.write_bytes(data)
+
     def test_old_dialogue_survives_for_display_and_summary_export(self) -> None:
         for mode in ("legacy", "paginated"):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:

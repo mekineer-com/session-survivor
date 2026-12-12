@@ -14,6 +14,7 @@ import tempfile
 import threading
 
 from chat_codex_v3 import strip_compacted_replacement_history
+from codex_safety import recovery_bytes
 
 REPO = Path(__file__).resolve().parent
 CODEX = shutil.which('codex')
@@ -263,6 +264,83 @@ def check_resume_input(mode, source, sid):
         assert wire == expected, (mode, label, 'resumed input changed')
 
 
+def check_recovery(store, sid, neighbor, label):
+    manifest = json.loads(next((ROOT / label / 'manifests').rglob('*.manifest.json')).read_text())
+    policy = manifest['policy']
+    target = Path(manifest['source']['path'])
+    work = ((sid, label + '_NEW_WORK'), (neighbor, label + '_OTHER_WORK'))
+    client = Client(store)
+    try:
+        for thread, text in work:
+            client.rpc('thread/resume', {'threadId': thread, 'model': 'gpt-6.1-sol', 'modelProvider': 'local-probe',
+                'cwd': str(ROOT / 'work'), 'approvalPolicy': 'never', 'sandbox': 'read-only'})
+            client.rpc('turn/start', {'threadId': thread, 'input': [{'type': 'text', 'text': text}]})
+            assert client.wait('turn/completed')['params']['turn']['status'] == 'completed'
+            if thread == sid and label == 'leaf':
+                sent = json.dumps(requests[-1]['input'])
+                assert 'RETAINED_0' in sent and 'LATER_0' not in sent and 'LATER_1' in sent
+    finally:
+        client.close()
+    expected = [chat(read_view(store, t), ids=True) for t in (sid, neighbor)]
+    recovered = recovery_bytes(manifest)
+    assert work[0][1].encode() in recovered and work[1][1].encode() not in recovered
+    target.write_bytes(recovered)
+    if policy['display_index_reset_required_after_swap']:
+        reset_display_index(store, policy['display_index_id'])
+    for (thread, marker), before in zip(work, expected):
+        restored = read_view(store, thread)
+        assert chat(restored, ids=True) == before
+        if thread == sid and label == 'leaf':
+            assert any(item['type'] == 'commandExecution' for turn in restored['thread']['turns'][-4:]
+                       for item in turn['items']), 'restored tool missing from display'
+        subprocess.run([CODEX, '-a', 'never', 'exec', '-s', 'read-only', 'resume', thread,
+                        '--skip-git-repo-check', '--json', 'PROBE_TOOL'], env=environment(store),
+                       cwd=ROOT / 'work', capture_output=True, check=True, timeout=30)
+        assert marker in json.dumps(requests[-1]['input'])
+    print(label, 'PASS: recovery preserves later work in both threads', flush=True)
+
+
+def check_linked_history(store, sid, neighbor):
+    client = Client(store)
+    try:
+        client.rpc('thread/resume', {'threadId': sid, 'model': 'gpt-6.1-sol', 'modelProvider': 'local-probe',
+            'cwd': str(ROOT / 'work'), 'approvalPolicy': 'never', 'sandbox': 'read-only'})
+        for index in range(2):
+            view = client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})
+            last = view['thread']['turns'][-1]['id']
+            client.rpc('thread/revert', {'threadId': sid, 'beforeTurnId': last})
+            for text in (f'RETAINED_{index}', 'PROBE_TOOL', f'LATER_{index}'):
+                client.rpc('turn/start', {'threadId': sid, 'input': [{'type': 'text', 'text': text}]})
+                assert client.wait('turn/completed')['params']['turn']['status'] == 'completed'
+        view = client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})
+    finally:
+        client.close()
+    leaf = Path(view['thread']['path'])
+    parents = {p: p.read_bytes() for p in (store / 'sessions').rglob(f'*{sid}*.jsonl') if p != leaf}
+    assert len(parents) == 2
+    for i, path in enumerate(parents):
+        outcome = subprocess.run([sys.executable, str(REPO / 'chat_codex_session.py'), str(path),
+            '--output-root', str(ROOT / f'parent-{i}')], env=environment(store), capture_output=True, text=True)
+        assert outcome.returncode and 'referenced' in outcome.stderr, 'accepted a linked parent'
+    candidate = profile(leaf, 'leaf')
+    original = leaf.read_bytes()
+    assert json.loads(candidate.read_bytes().splitlines()[0]) == json.loads(original.splitlines()[0])
+    assert candidate.stat().st_size < len(original)
+    manifest = json.loads(next((ROOT / 'leaf/manifests').rglob('*.manifest.json')).read_text())
+    display_id = manifest['policy']['display_index_id']
+    assert display_id == leaf.stem.split('_')[-1] != sid
+    shutil.copyfile(candidate, leaf)
+    reset_display_index(store, display_id)
+    assert chat(read_view(store, sid), ids=True) == chat(view, ids=True)
+    check_recovery(store, sid, neighbor, 'leaf')
+    assert all(p.read_bytes() == before for p, before in parents.items())
+    reset_display_index(store, sid)
+    outcome = subprocess.run([sys.executable, str(REPO / 'chat_codex_session.py'), str(leaf),
+        '--output-root', str(ROOT / 'missing-base')], env=environment(store), capture_output=True, text=True)
+    assert outcome.returncode and 'incomplete' in outcome.stderr
+    print('paginated PASS: current file only; both older links and display intact', flush=True)
+
+
 def model_records(path):
     rows = [json.loads(line) for line in path.read_bytes().splitlines()]
     start = max(i for i, row in enumerate(rows) if row.get('type') == 'compacted')
@@ -400,6 +478,9 @@ try:
             assert [(turn['id'], turn['status']) for turn in cached_view['thread']['turns']] == [
                 (turn['id'], turn['status']) for turn in view['thread']['turns']]
         assert chat(read_view(store, other['thread']['id']), ids=mode == 'paginated') == chat(other_view, ids=mode == 'paginated')
+        check_recovery(store, sid, other['thread']['id'], mode + '-cleaned')
+        if mode == 'paginated':
+            check_linked_history(store, sid, other['thread']['id'])
         result = subprocess.run([CODEX, '-a', 'never', 'exec', '-s', 'read-only',
             'resume', sid, '--skip-git-repo-check', '--json', 'PROBE_HEADLESS'],
             env=environment(cold), cwd=ROOT / 'work', capture_output=True, text=True, timeout=30)

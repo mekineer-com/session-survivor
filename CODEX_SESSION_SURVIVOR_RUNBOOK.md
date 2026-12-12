@@ -8,10 +8,13 @@ MEGA.
 Use `chat_codex_session.py` unless reviewed, authored summaries require the v3
 flow documented in `README.md`.
 
-**Standalone files only.** A newer revert or fork can link files via
-`session_meta.payload.history_base`. Keep the whole chain together. Do not
-rewrite a referenced file or reset its index with this procedure. A parent
-may look standalone; check for references from active and archived rollouts.
+**Linked histories:** For a paginated revert or fork, use only the current
+`threads.rollout_path` from Codex's `state_5.sqlite`, in the original store.
+Keep earlier files and their display rows intact. The cleaner checks incoming
+links in `sessions/` and `archived_sessions/` (compressed headers require
+`zstd`). If another file depends on the target, skip it. Linked cleanup
+requires the original display index beside the state database. A new store
+can omit earlier messages on screen even if the model still receives them.
 
 - **Moving on to a different task:** the default keeps the last turn's encrypted
   reasoning. Even in that turn it can shorten displayed reasoning and custom
@@ -50,14 +53,17 @@ python3 chat_codex_session.py "$TARGET" --output-root "$RUN" --show-summary
    - the latest surviving native checkpoint payload is unchanged, including all messages, encrypted memory and paired metadata
 5. Keep the full original in the run's `original/` tree. Copy the candidate to a
    temporary file beside the live target, validate it again, then rename it over
-   the target. A same-directory rename is the atomic swap.
+   the target. Just before renaming, recheck the live hash and, for paginated
+   histories, run the ID check below. Stop on any change. Never copy an
+   offline candidate over an earlier file.
 6. Verify the installed hash and JSON again. Resume by session ID and ask one
    ordinary continuity question before considering maintenance accepted.
 
 ### Paginated Display Index
 
-For paginated histories, perform this extra step **after replacement and before
-resuming**. The report/manifest and `--show-summary` output flag this as
+For paginated histories, check the file ID before replacement, then reset its
+index **after replacement and before resuming**. The report/manifest and
+`--show-summary` output flag this as
 `display_index_reset_required_after_swap`. The CLI caches byte positions, so
 even a correct replacement file can otherwise leave a stale display index.
 This applies to every paginated replacement, including repeated cleanup.
@@ -67,15 +73,23 @@ CLI's actual derived-history database path (adjust `INDEX` for a custom SQLite
 directory). Never delete the whole database or change `state_5.sqlite`.
 
 ```sh
+# MANIFEST is the manifest_path printed in step 3. Recheck before the swap.
+RID="$(python3 -c 'import sys; from pathlib import Path; from codex_safety import display_index_id; print(display_index_id(Path(sys.argv[1])))' "$TARGET")" || exit 1
+test "$RID" = "$(jq -er .policy.display_index_id "$MANIFEST")" || exit 1
+```
+
+After the swap, use that file ID, **not** the conversation ID. They differ
+after a revert. Use the same Codex home as the target.
+
+```sh
 INDEX="${CODEX_HOME:-$HOME/.codex}/thread_history_1.sqlite"
-SID="$(head -n 1 "$TARGET" | jq -er 'select(.type == "session_meta") | .payload.id | select(test("^[0-9a-fA-F-]{36}$"))')" || exit 1
 # RUN is the unique maintenance output directory, with the original already saved.
 if test -f "$INDEX"; then
 test ! -e "$RUN/display-index-before.sqlite" || exit 1
 sqlite3 -bail -cmd '.timeout 5000' "$INDEX" ".backup '$RUN/display-index-before.sqlite'" || exit 1
 sqlite3 -bail -cmd '.timeout 5000' "$INDEX" <<SQL
 .parameter init
-.parameter set @thread_id "'$SID'"
+.parameter set @thread_id "'${RID:?}'"
 BEGIN IMMEDIATE;
 DELETE FROM thread_items WHERE thread_id = @thread_id;
 DELETE FROM thread_realtime_items WHERE thread_id = @thread_id;
@@ -95,4 +109,30 @@ rollback must not overwrite a shared database with the old whole-DB snapshot
 while other agents are active: restore only the target's cache rows or rebuild
 that target again from its restored original JSONL.
 
-If any gate fails, do not swap. The run's `original/` copy is the rollback.
+## Recovery After New Work
+
+Never replace a continued session with the old backup alone. Close the target
+and save its current file and hash in a fresh directory. For a chat cleanup,
+use its original manifest to stage the verified backup plus the exact new
+records. This writes **only** a new file:
+
+```sh
+python3 - "$MANIFEST" "$TARGET" "$RECOVERY" <<'PY'
+import json, sys
+from pathlib import Path
+from codex_safety import recovery_bytes
+manifest, target, output = map(Path, sys.argv[1:])
+data = json.loads(manifest.read_text())
+if Path(data["source"]["path"]) != target.resolve():
+    raise SystemExit("Wrong target for this run")
+restored = recovery_bytes(data)
+with output.open("xb") as f:
+    f.write(restored)
+PY
+```
+
+Stop if the file was rewritten, a new checkpoint or rewind intervened, or
+the suffix is not complete. Verify identity, JSONL and retained new messages.
+Repeat steps 5–6 with the recovery file and the **current** hash. For a
+paginated session repeat the target-only reset with a fresh `RUN` directory.
+Never restore the shared database. Check earlier and newer turns after resume.

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pathlib
 import sys
 from collections.abc import Iterable
@@ -12,11 +13,11 @@ from itertools import chain
 from typing import Any
 
 from artifact_publish import publish_artifacts
-from codex_safety import codex_history_mode, core_format_warnings
+from codex_safety import codex_history_mode, core_format_warnings, display_index_id
 from lineage import build_compaction_manifest, describe_lineage
 
 
-SESSION_ROOT = pathlib.Path.home() / ".codex" / "sessions"
+SESSION_ROOT = pathlib.Path(os.environ.get("CODEX_HOME", pathlib.Path.home() / ".codex")) / "sessions"
 DEFAULT_OUTPUT_ROOT = pathlib.Path("/home/marcos/apps-codex/session-survivor/outputs/codex-chat-resume-hybrid-safe-tail")
 PATCH_PLACEHOLDER = "[Compacted tool input"
 OUTPUT_PLACEHOLDER = "[Tool output"
@@ -36,7 +37,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--latest",
         action="store_true",
-        help="Use the latest rollout JSONL under ~/.codex/sessions (mutually exclusive with SESSION path).",
+        help="Use the latest rollout under CODEX_HOME/sessions (default ~/.codex/sessions).",
     )
     parser.add_argument(
         "--output-root",
@@ -640,6 +641,7 @@ def main() -> int:
     meta = next((obj["payload"] for obj in records if obj.get("type") == "session_meta"), {})
     history_mode = codex_history_mode(records)
     paginated = history_mode == "paginated"
+    index_id = display_index_id(source) if paginated and meta.get("id") else None
     if paginated:
         previous = -1
         for index, obj in enumerate(records, 1):
@@ -770,6 +772,7 @@ def main() -> int:
             "chat_history_synthetic_event_types": synthetic_events,
             "chat_history_kept_display_item_types": display_types,
             "display_index_reset_required_after_swap": reset_index,
+            "display_index_id": index_id,
             "safe_tail_kept_record_types": [
                 "event_msg",
                 "response_item",
@@ -828,6 +831,7 @@ def main() -> int:
                     "report_path": str(report_path),
                     "manifest_path": str(manifest_path),
                     "session_id": meta.get("id"),
+                    "display_index_id": index_id,
                     "display_index_reset_required_after_swap": reset_index,
                 },
                 indent=2,
