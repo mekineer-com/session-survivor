@@ -52,6 +52,7 @@ Current support:
   - `chat-v3-weekly-summary` (LLM-authored summaries only)
   - `--show-summary`
   - `--show-lineage`
+
 Current non-goals:
 
 - fully automated swap/rollback
@@ -426,7 +427,7 @@ pixel-level terminal rendering.
 - `CODEX_SESSION_ANALYSIS.md`
   - current Codex failure-mode analysis and implemented safeguards
 - `CODEX_SESSION_SURVIVOR_RUNBOOK.md`
-  - canonical Codex maintenance, validation, atomic swap, rollback, and profile-comparison runbook
+  - canonical Codex maintenance, validation, atomic swap and rollback runbook
 
 ## Limits
 

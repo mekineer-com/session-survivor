@@ -84,7 +84,7 @@ Before claiming support for a CLI version or shipping a format-sensitive change:
 
 This is a testing requirement, not a claim that every vendor/profile already
 passes. Native Codex chat maintenance is covered by `probe_codex_chat.py`;
-weekly import and advanced semantic resume remain legacy-only.
+weekly import remains legacy-only.
 
 ## Paginated Chat Preservation Fix
 
