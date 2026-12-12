@@ -180,6 +180,21 @@ class ChatPreservationTest(unittest.TestCase):
             twice, _ = candidate(once, turns)
             self.assertEqual(twice, once)
 
+    def test_parallel_results_survive_in_either_completion_order(self):
+        first = row("assistant", "a1", "u", [{"type": "tool_use", "id": "one"}])
+        second = row("assistant", "a2", "a1", [{"type": "tool_use", "id": "two"}])
+        first["message"]["id"] = second["message"]["id"] = "batch"
+        one = row("user", "r1", "a1", [{"type": "tool_result", "tool_use_id": "one", "content": "ONE"}])
+        two = row("user", "r2", "a2", [{"type": "tool_result", "tool_use_id": "two", "content": "TWO"}])
+        for results in ((one, two), (two, one)):
+            records = [row("user", "u", None), first, second, *results,
+                       row("assistant", "reply", results[-1]["uuid"])]
+            output, report = candidate(records)
+            self.assertEqual(output[1:], records[1:])
+            self.assertEqual(report["changes"]["dropped_inactive_branch_records"], 0)
+            self.assertEqual(candidate(output)[0], output)
+            self.assertEqual([r["uuid"] for r in candidate(records, 0)[0]], ["u", "reply"])
+
     def test_same_root_tool_rewind_does_not_activate_abandoned_result(self):
         call = [{"type": "tool_use", "id": "call", "name": "Bash", "input": {"command": "x" * 200}},
                 {"type": "thinking", "thinking": "fictional thought", "signature": "fictional"}]
@@ -187,15 +202,36 @@ class ChatPreservationTest(unittest.TestCase):
         records = [row("user", "u", None), row("assistant", "call-row", "u", call),
                    row("user", "archived-result", "call-row", result),
                    row("user", "chosen-result", "call-row", result)]
+        records[1]["message"]["id"] = "original"
         output, _ = candidate(records)
         self.assertEqual([r["uuid"] for r in output], ["u", "call-row", "chosen-result"])
         self.assertEqual(output[1]["message"]["content"], call[:1])
         self.assertEqual(output[2]["parentUuid"], "call-row")
         self.assertIn("Compacted Claude tool result", output[2]["message"]["content"][0]["content"])
+        replacement = row("assistant", "retry", "call-row", "changed plan")
+        replacement["message"]["id"] = "replacement"
+        output, _ = candidate([*records[:3], replacement])
+        self.assertEqual([r["uuid"] for r in output], ["u", "call-row", "retry"])
+
+    def test_only_generated_wrappers_are_noise(self):
+        notice = "<task-notification>example</task-notification>"
+        records = [row("user", "u", None, notice + "\nExplain this."),
+                   row("assistant", "a", "u", "<task-notification> is the opening tag."),
+                   row("user", "command", "a", "<local-command-stdout>sample</local-command-stdout>"),
+                   row("user", "meta", "command", notice, isMeta=True),
+                   row("user", "paste", "meta", notice),
+                   row("user", "generated", "paste", notice, origin={"kind": "task-notification"})]
+        output, report = candidate(records)
+        self.assertEqual([r["uuid"] for r in output], ["u", "a", "command", "paste", "generated"])
+        self.assertEqual(output[3]["parentUuid"], "command")
+        self.assertEqual(report["changes"]["dropped_meta_noise"], 1)
+        self.assertEqual([r["uuid"] for r in candidate(records, 0)[0]], ["u", "a", "command", "paste"])
 
     def test_long_dialogue_survives_cleanup_and_invalid_references_refuse(self):
-        records = [row("user", "old", None, "x" * 5000 + " last question"),
-                   row("assistant", "a", "old", [{"type": "text", "text": "y" * 5000 + " last answer"}]),
+        records = [row("user", "old", None, "    " + "x" * 5000 + " last question\n"),
+                   row("assistant", "a", "old", [{"type": "text", "text": "    return True\n"},
+                                                 {"type": "text", "text": "\n"},
+                                                 {"type": "text", "text": "y" * 5000 + " last answer  "}]),
                    row("user", "next", "a"), row("assistant", "reply", "next")]
         output, report = candidate(records)
         repeated, _ = candidate(output)

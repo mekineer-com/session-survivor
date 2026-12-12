@@ -10,6 +10,7 @@ from artifact_publish import publish_artifacts
 from chat_claude_session import (
     active_branch_records,
     compact_chat_records,
+    conversation_roots,
     is_user_turn_start,
     safe_tail_start_index,
 )
@@ -94,7 +95,7 @@ class ClaudeSessionTest(unittest.TestCase):
         records = [row("assistant", "a", None, "prior", message_extra={"model": "claude-opus-4-6"}),
                    row("user", "s", "a", summary, isCompactSummary=True),
                    row("assistant", "b", "s", "reply", isMeta=True)]
-        output = compact_chat_records(records, records, Path("session.jsonl"), defaultdict(int))
+        output = compact_chat_records(records, records, Path("session.jsonl"), defaultdict(int), conversation_roots(records))
         backfill_assistant_models(output, records)
         self.assertEqual(output[1]["message"]["content"], summary)
         self.assertEqual(output[2]["message"]["model"], "claude-opus-4-6")

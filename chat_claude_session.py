@@ -8,7 +8,6 @@ import json
 import pathlib
 import re
 import sys
-import uuid
 from types import SimpleNamespace
 from typing import Any
 
@@ -89,39 +88,29 @@ def relative_output_path(path: pathlib.Path) -> pathlib.Path:
     return pathlib.Path(path.name)
 
 
-def extract_message_text(content: Any) -> str:
+def dialogue_content(content: Any) -> tuple[Any, str]:
+    # Normalize only for classification, never for the saved dialogue.
     if isinstance(content, str):
-        return content.strip()
+        return content, content.strip()
     if not isinstance(content, list):
-        return ""
-
-    chunks: list[str] = []
-    for item in content:
-        if not isinstance(item, dict):
-            continue
-        if item.get("type") != "text":
-            continue
-        text = item.get("text")
-        if isinstance(text, str) and text.strip():
-            chunks.append(text.strip())
-    return "\n\n".join(chunks).strip()
+        return None, ""
+    blocks = [item for item in content if isinstance(item, dict)
+              and item.get("type") == "text" and isinstance(item.get("text"), str)]
+    return blocks, "\n\n".join(block["text"].strip() for block in blocks).strip()
 
 
-def is_meta_noise(text: str) -> bool:
-    normalized = text.strip()
-    if not normalized:
+def is_meta_noise(obj: dict[str, Any], text: str) -> bool:
+    if obj.get("type") != "user" or obj.get("isCompactSummary"):
         return False
-    if normalized.startswith("<local-command-caveat>") and normalized.endswith("</local-command-caveat>"):
-        return True
-    if normalized.startswith("<local-command-stdout>") and normalized.endswith("</local-command-stdout>"):
-        return True
-    if normalized.startswith("<local-command-stderr>") and normalized.endswith("</local-command-stderr>"):
-        return True
-    if COMMAND_WRAPPER_RE.match(normalized):
-        return True
-    if normalized.startswith("<task-notification>"):
-        return True
-    return False
+    origin = obj.get("origin")
+    if text.startswith("<task-notification>") and text.endswith("</task-notification>"):
+        return obj.get("isMeta") is True or (isinstance(origin, dict) and origin.get("kind") == "task-notification")
+    generated = obj.get("isMeta") is True or obj.get("localCommandOutput") in ("stdout", "stderr", "terminal-hint")
+    return generated and (
+        bool(COMMAND_WRAPPER_RE.match(text))
+        or any(text.startswith(f"<{tag}>") and text.endswith(f"</{tag}>")
+               for tag in ("local-command-caveat", "local-command-stdout", "local-command-stderr"))
+    )
 
 
 def is_continuation_summary(text: str) -> bool:
@@ -129,11 +118,6 @@ def is_continuation_summary(text: str) -> bool:
     if not normalized.startswith(CONTINUATION_SUMMARY_PREFIX):
         return False
     return "\n\nSummary:" in normalized
-
-
-def stable_uuid(source: pathlib.Path, line_no: int) -> str:
-    namespace = uuid.uuid5(uuid.NAMESPACE_URL, str(source))
-    return str(uuid.uuid5(namespace, f"line-{line_no}"))
 
 
 def latest_custom_title_record(records: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -166,7 +150,6 @@ def detect_session_defaults(records: list[dict[str, Any]], source: pathlib.Path)
 
 def chat_envelope_fields(obj: dict[str, Any], defaults: dict[str, str]) -> dict[str, Any]:
     keep_fields = (
-        "parentUuid",
         "isSidechain",
         "sessionId",
         "userType",
@@ -204,8 +187,8 @@ def is_user_turn_start(obj: dict[str, Any]) -> bool:
         isinstance(block, dict) and block.get("type") == "tool_result" for block in content
     ):
         return False
-    text = extract_message_text(content)
-    return bool(text and not is_meta_noise(text) and not is_continuation_summary(text))
+    _, text = dialogue_content(content)
+    return bool(text and not is_meta_noise(obj, text) and not is_continuation_summary(text))
 
 
 def conversation_roots(records: list[dict[str, Any]]) -> dict[str, str]:
@@ -234,6 +217,44 @@ def conversation_roots(records: list[dict[str, Any]]) -> dict[str, str]:
         root = roots[current]
         roots.update((uid, root) for uid in path)
     return roots
+
+
+def include_parallel_results(by_uuid: dict[str, dict[str, Any]], roots: dict[str, str], active: set[str]) -> None:
+    # Each result hangs from its own call. Only the last to finish is on the
+    # continuation chain, and earlier results can be off-chain with their calls.
+    answered: dict[tuple[str, str], set[str]] = {}
+    siblings = []
+    for uid, row in by_uuid.items():
+        if row.get("type") != "user" or row.get("isSidechain"):
+            continue
+        content = row["message"].get("content")
+        if not isinstance(content, list):
+            continue
+        ids = {b["tool_use_id"] for b in content if isinstance(b, dict) and b.get("type") == "tool_result"}
+        call = by_uuid.get(row.get("parentUuid"))
+        if not ids or not call or call.get("type") != "assistant":
+            continue
+        message_id = call["message"].get("id")
+        if not isinstance(message_id, str) or not message_id:
+            continue
+        batch = (roots[uid], message_id)
+        if uid in active:
+            answered.setdefault(batch, set()).update(ids)
+        elif len(ids) == len(content):
+            siblings.append((uid, call, batch, ids))
+
+    for uid, call, batch, ids in reversed(siblings):
+        if batch not in answered or not answered[batch].isdisjoint(ids):
+            continue
+        path = [uid]
+        while (call and call.get("type") == "assistant" and not call.get("isSidechain")
+               and call["message"].get("id") == batch[1]):
+            if call["uuid"] in active:
+                active.update(path)
+                answered[batch].update(ids)
+                break
+            path.append(call["uuid"])
+            call = by_uuid.get(call.get("parentUuid"))
 
 
 def active_branch_records(records: list[dict[str, Any]], state: dict[str, int]) -> list[dict[str, Any]]:
@@ -265,6 +286,7 @@ def active_branch_records(records: list[dict[str, Any]], state: dict[str, int]) 
                 parent = row.get("logicalParentUuid")
             row = by_uuid.get(parent)
 
+    include_parallel_results(by_uuid, roots, active)
     children: dict[str, list[str]] = {}
     for row in records:
         parent = row.get("parentUuid")
@@ -350,6 +372,7 @@ def compact_chat_records(
     session_records: list[dict[str, Any]],
     source: pathlib.Path,
     state: dict[str, int],
+    roots: dict[str, str],
 ) -> list[dict[str, Any]]:
     compacted: list[dict[str, Any]] = []
     session_defaults = detect_session_defaults(session_records, source)
@@ -364,10 +387,9 @@ def compact_chat_records(
         compacted.append(kept_title)
         state["kept_custom_title"] += 1
 
-    roots = conversation_roots(session_records)
     last_kept_uuids: dict[str, str] = {}
 
-    for line_no, obj in enumerate(records, 1):
+    for obj in records:
         item_type = obj.get("type")
         if item_type in ("custom-title", "agent-setting"):
             continue
@@ -375,23 +397,15 @@ def compact_chat_records(
             state["dropped_non_chat_type"] += 1
             continue
 
-        message = obj.get("message")
-        if not isinstance(message, dict):
-            state["dropped_non_text"] += 1
-            continue
-
+        message = obj["message"]
+        role = message["role"]
         raw_content = message.get("content")
-        role = message.get("role")
-        if role not in ("user", "assistant"):
+        resume_content, text = dialogue_content(raw_content)
+        if not resume_content:
             state["dropped_non_text"] += 1
             continue
 
-        text = extract_message_text(raw_content)
-        if not text:
-            state["dropped_non_text"] += 1
-            continue
-
-        if is_meta_noise(text):
+        if is_meta_noise(obj, text):
             state["dropped_meta_noise"] += 1
             continue
 
@@ -402,16 +416,8 @@ def compact_chat_records(
             timestamp = "1970-01-01T00:00:00.000Z"
             state["synthetic_timestamp_assigned"] += 1
 
-        message_uuid = obj.get("uuid")
-        if not isinstance(message_uuid, str) or not message_uuid:
-            message_uuid = stable_uuid(source, line_no)
-            state["synthetic_uuid_assigned"] += 1
+        message_uuid = obj["uuid"]
         root = roots.get(message_uuid, message_uuid)
-
-        if isinstance(raw_content, list):
-            resume_content: Any = [{"type": "text", "text": text}]
-        else:
-            resume_content = text
 
         row: dict[str, Any] = {
             "type": item_type,
@@ -479,7 +485,6 @@ def main() -> int:
         "dropped_non_chat_type": 0,
         "dropped_non_text": 0,
         "dropped_meta_noise": 0,
-        "synthetic_uuid_assigned": 0,
         "synthetic_timestamp_assigned": 0,
         "kept_safe_tail_turns": 0,
         "kept_safe_tail_records": 0,
@@ -510,7 +515,7 @@ def main() -> int:
                     if not row.get("uuid") or roots[row["uuid"]] == current_root]
     state["kept_safe_tail_turns"] = min(args.safe_tail_turns, sum(1 for obj in current_records if is_user_turn_start(obj)))
 
-    chat_rows = compact_chat_records(old_records, records, source, state)
+    chat_rows = compact_chat_records(old_records, records, source, state, roots)
     tail_root = roots.get(next((row["uuid"] for row in tail_records if row.get("uuid")), None))
     tail_parent_uuid = next((row["uuid"] for row in reversed(chat_rows)
                              if row.get("uuid") and roots.get(row["uuid"]) == tail_root), None)
