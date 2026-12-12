@@ -178,7 +178,7 @@ Default should stay:
 - old history becomes compact chat-focused rows
 - recent native tail stays native
 - readable compacted summaries stay
-- the newest native compacted checkpoint row stays, but `replacement_history` user-message bulk is pruned
+- the newest native checkpoint stays intact, including its full replacement history
 - older `replacement_history` bulk is stripped
 - compacted rows from clean structure are preserved unless proven to be duplicated flood artifacts
 - `safe_tail_turns=1`
@@ -186,9 +186,8 @@ Default should stay:
 Best operator timing:
 
 1. Let Codex compact.
-2. Send one normal turn and let Codex answer.
-3. Exit Codex.
-4. Run `chat_codex_session.py`.
+2. Wait for compaction to finish and exit Codex. No extra turn is needed.
+3. Follow the [maintenance runbook](CODEX_SESSION_SURVIVOR_RUNBOOK.md).
 
 Running right before Codex compacts is less useful because Codex immediately creates a fresh bulky native checkpoint.
 

@@ -145,7 +145,10 @@ def collect_rows(source: pathlib.Path) -> list[ChatRow]:
                 visible.add("".join(message_text_parts(item.get("content"))))
             elif event.get("type") == "context_compacted" or item.get("type") == "ContextCompaction":
                 compacted = True
-        if compacted and not visible:
+        if compacted and not visible and not any(
+            obj["payload"].get("role") == "user" and not rewind_context(obj["payload"].get("content"))
+            for obj in turn
+        ):
             continue
         for obj in turn:
             if obj.get("type") != "response_item":
@@ -283,7 +286,7 @@ def write_exports(
     output_root: pathlib.Path,
     mode: str,
     assistant_selection: str,
-) -> pathlib.Path:
+) -> tuple[pathlib.Path, int]:
     if not rows:
         raise SystemExit("No user/assistant rows found in source session.")
 
@@ -374,7 +377,7 @@ def write_exports(
     index_lines.append("- Separate observed facts from interpretation.")
 
     (dest_dir / "INDEX.md").write_text("\n".join(index_lines) + "\n", encoding="utf-8")
-    return dest_dir
+    return dest_dir, len(export_rows)
 
 
 def main() -> int:
@@ -394,13 +397,13 @@ def main() -> int:
 
     output_root = pathlib.Path(args.output_root).expanduser().resolve()
     rows = collect_rows(source)
-    dest_dir = write_exports(rows, source, output_root, args.mode, args.assistant_selection)
+    dest_dir, count = write_exports(rows, source, output_root, args.mode, args.assistant_selection)
     print(
         json.dumps(
             {
                 "source": str(source),
                 "export_dir": str(dest_dir),
-                "messages": len(rows),
+                "messages": count,
                 "mode": args.mode,
                 "assistant_selection": args.assistant_selection,
             }

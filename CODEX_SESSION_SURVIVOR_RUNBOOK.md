@@ -131,7 +131,8 @@ with output.open("xb") as f:
 PY
 ```
 
-Stop if the file was rewritten, a new checkpoint or rewind intervened, or
+Staging does not need a display cache. A linked replacement still needs the
+earlier files and display rows intact. Stop if the file was rewritten, a new checkpoint or rewind intervened, or
 the suffix is not complete. Verify identity, JSONL and retained new messages.
 Repeat steps 5–6 with the recovery file and the **current** hash. For a
 paginated session repeat the target-only reset with a fresh `RUN` directory.

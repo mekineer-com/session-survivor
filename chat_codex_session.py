@@ -264,9 +264,10 @@ def trim_rewind_context(turns: list[list[dict[str, Any]]]) -> None:
     """Codex also rolls back hidden context immediately preceding the withdrawn prompt."""
     while turns:
         turn = turns[-1]
+        trimmed = False
         for i in range(len(turn) - 1, -1, -1):
             row = turn[i]
-            if row.get("type") == "compacted":
+            if row.get("type") == "compacted" or row.get("payload", {}).get("type") == "context_compacted":
                 return
             if row.get("type") != "response_item":
                 continue
@@ -274,6 +275,9 @@ def trim_rewind_context(turns: list[list[dict[str, Any]]]) -> None:
             if payload.get("role") != "user" or not rewind_context(payload.get("content")):
                 return
             del turn[i]
+            trimmed = True
+        if not trimmed:
+            return
         turns.pop()
 
 

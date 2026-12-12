@@ -174,7 +174,8 @@ class ChatCodexV3Test(unittest.TestCase):
                 ChatRow(datetime(2026, 5, 1, 23, 59, tzinfo=timezone.utc), "user", 1, 1, "", "question"),
                 ChatRow(datetime(2026, 5, 2, 0, 1, tzinfo=timezone.utc), "assistant", 1, 1, "final_answer", "answer"),
             ]
-            output = write_exports(rows, root / "source.jsonl", root / "export", "raw", "phase_then_heuristic")
+            output, count = write_exports(rows, root / "source.jsonl", root / "export", "raw", "phase_then_heuristic")
+            self.assertEqual(count, 2)
             may1 = (output / "2026-05-01.md").read_text()
             self.assertIn("question", may1)
             self.assertIn("answer", may1)
@@ -199,7 +200,7 @@ class ChatCodexV3Test(unittest.TestCase):
             rows[2]["payload"]["content"] = "\tanswer  \n"
             source.write_text("".join(json.dumps(row) + "\n" for row in rows))
             for mode in ("raw", "collapsed"):
-                output = write_exports(collect_rows(source), source, root / mode, mode, "phase_only")
+                output, _ = write_exports(collect_rows(source), source, root / mode, mode, "phase_only")
                 day = (output / "2026-05-01.md").read_text()
                 self.assertIn("| user\n\n    return False\n    return True  \n\n\n## ", day)
                 self.assertTrue(day.endswith("| assistant\n\n\tanswer  \n\n\n"))
@@ -209,7 +210,7 @@ class ChatCodexV3Test(unittest.TestCase):
             root = Path(directory)
             source, _, _ = fixture(root)
             rows = collect_rows(source)
-            output = write_exports(rows, source, root, "raw", "phase_only")
+            output, _ = write_exports(rows, source, root, "raw", "phase_only")
             before = (output / "INDEX.md").read_bytes()
             with self.assertRaisesRegex(SystemExit, "already exists"):
                 write_exports(rows[:2], source, root, "collapsed", "phase_only")

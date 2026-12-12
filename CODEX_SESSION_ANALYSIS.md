@@ -108,8 +108,7 @@ This verifies native display data, not manual pixel-level terminal acceptance.
 The October20 correction keeps native UserMessage, AgentMessage and
 ContextCompaction completion records with their original ordinals, IDs, turn
 attribution and content. Unchanged paginated messages retain their entire native
-envelope. Paginated text truncation is refused rather than publishing inconsistent
-model/display content. Paginated histories preserve native abort/failure state and bypass
+envelope. Dialogue has no length cap. Paginated histories preserve native abort/failure state and bypass
 legacy synthetic replay/closure. Input and output ordinal validation reject
 malformed native structure without manufacturing replacement positions.
 
@@ -252,7 +251,7 @@ Our chat cleanup pruned history but retained original metadata, making checkpoin
 unloadable. Codex's resumed request used roughly 300k tokens despite a 6.2 MiB file;
 fallback replay of old chat is consistent with those rejected checkpoints.
 
-Prune both arrays by the same retained indices. Strip both when hollowing an
+Preserve both arrays intact in the active checkpoint. Strip both when hollowing an
 older checkpoint. Reject mismatched input rather than invent metadata. Parseable
 JSON alone is insufficient: validate checkpoint array alignment before swaps.
 Skipping the post-compact ordinary turn was not the cause of this defect.
@@ -438,7 +437,7 @@ trimming); May1 `30d7939` moved the existing behavior into the type handler.
 The fix deletes that eight-line object reconstruction and preserves `info`
 verbatim. Stale `rate_limits` removal remains. No replacement values or history
 rewrites are introduced; already malformed source records remain malformed.
-The shared helper covers safe/resume records and chat's retained native tail.
+The chat cleaner retains this fix in its native tail.
 
 Independent managed peer `01a15bbc-a275-7440-bfe7-0e90583f0394` confirmed the
 schema/caller effects and reviewed the final code/test diff with no findings;
@@ -559,12 +558,7 @@ the newest native checkpoint unchanged, matching OpenAI's instruction not to
 prune the returned compacted window in the
 [compaction guide](https://developers.openai.com/api/docs/guides/compaction).
 
-Provenance remains queued: identify the cleanup commit that discarded canonical
-records/ordinals and the native commit/format transition that made them required
-for paginated display, using the installed source rather than only its version
-label. No claim yet that either our code or an upstream change alone introduced
-the incompatibility. All temporary capture payloads/homes were removed after
-recording conclusions; real agents and histories were left unchanged.
+See [Paginated Chat Preservation Fix](#paginated-chat-preservation-fix) for provenance.
 
 ### Storage Wording And Cache Lifetime
 
