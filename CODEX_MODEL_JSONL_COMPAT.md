@@ -37,8 +37,8 @@ paths. The existing probe's single post-checkpoint turn missed this difference.
   repeated setup text but not a tool list.
 - Combining the cleaned prefix with the original checkpoint and **all later
   rows** matched the untouched input in all six comparisons. This supports the
-  [deferred checkpoint boundary](CODEX_SESSION_ANALYSIS.md#interactive-recurrence-2026-11-30);
-  it is not implemented. Keeping just the last turn is not equivalent.
+  [checkpoint boundary](CODEX_SESSION_ANALYSIS.md#interactive-recurrence-2026-11-30)
+  now offered by `--keep-current-span`. Keeping just the last turn is not equivalent.
 - This measures CLI replay, not hosted inference, billing or the earlier HTTP
   400. The local provider did not natively emit the effort update; a separate
   injected control did not forward it in either branch. Restoring just
@@ -78,6 +78,13 @@ result were lost. The updated ticket, rationale, new route calculation and
 unrelated sort survived. The final tool result was a list, which the current
 string-only placeholder logic leaves intact. This is not evidence that
 reasoning can recover a removed tool result. No personal sessions were used.
+
+**After the fix:** Both the default (retain tail reasoning) and
+`--keep-current-span` passed the unrelated live tool task in both formats
+after two cleanup passes. The span option matched the untouched normalized
+input in the six loopback comparisons above. Default cleanup can still repeat
+tool definitions. These checks cover the chat command, not the separate
+`safe` profile or v3 import.
 
 ## `gpt-6-astra` / Codex CLI `0.153.3`
 

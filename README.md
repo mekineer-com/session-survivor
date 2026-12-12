@@ -236,7 +236,7 @@ Session markers:
   - recommended default for Codex live maintenance
   - Codex hybrid chat extractor for resume: chat-only old history + native safe tail
   - preserves the newest compacted checkpoint unchanged, including all user messages and native memory, and strips superseded older checkpoint bulk
-  - safe tail rows are compacted with Codex `safe` rules (tool/output trimming, reasoning cleanup)
+  - applies Codex `safe` trimming to the recent tail but keeps its reasoning records intact
   - supports `--latest`, `--show-summary`, and `--show-lineage`
 - `chat_codex_v3.py`
   - dated-summary-driven Codex continuity rewrite (consumes LLM-authored summaries)
@@ -309,6 +309,7 @@ Use this order:
 - preserves the newest old-history compacted checkpoint and all native-tail checkpoints unchanged, including messages, native memory and paired metadata; there is no 50-message cut
 - strips older old-history `payload.replacement_history` because it is superseded bulk
 - keeps a native safe-compacted recent tail (`--safe-tail-turns`, default `1`)
+- for unfinished work, use `--keep-current-span` instead: only clean turns before the latest native checkpoint turn. Everything from that turn onward stays byte-for-byte intact. A rewind or no usable checkpoint means no reduction.
 - does not preserve native rewind to older checkpoints; ordinary continuation is the supported path
 - max chat message cap defaults to `--max-message-chars 20000` (to avoid truncating weekly-summary blocks)
 - drops old boundary-event spam from the historical section

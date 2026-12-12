@@ -50,7 +50,7 @@ def candidate_fixture(root: Path):
     output = root / "output"
     args = SimpleNamespace(
         session=str(source), latest=False, output_root=str(output), max_message_chars=20_000,
-        safe_tail_turns=1, max_tool_input_chars=400, max_reasoning_chars=240,
+        safe_tail_turns=1, keep_current_span=False, max_tool_input_chars=400, max_reasoning_chars=240,
         show_summary=True, show_lineage=False,
     )
     public_paths = [
@@ -68,6 +68,55 @@ def run_candidate(args) -> int:
 
 
 class ChatCodexSessionTest(unittest.TestCase):
+    def test_chat_tail_does_not_leave_an_empty_reasoning_record(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            source, _, args, paths = candidate_fixture(Path(directory))
+            rows = [json.loads(line) for line in source.read_bytes().splitlines()]
+            reasoning = {"type": "response_item", "payload": {
+                "type": "reasoning", "encrypted_content": "fictional", "summary": []}}
+            rows.insert(-2, reasoning)
+            rows.insert(2, reasoning)
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            self.assertEqual(run_candidate(args), 0)
+            kept = [json.loads(line) for line in paths[1].read_bytes().splitlines()]
+            self.assertEqual([r for r in kept if r["payload"].get("type") == "reasoning"], [reasoning])
+
+    def test_current_span_is_verbatim_or_all_if_no_checkpoint(self) -> None:
+        for mode in ("legacy", "paginated"):
+            for checkpoint in ("none", "valid", "incomplete", "rollback"):
+                with self.subTest(mode=mode, checkpoint=checkpoint), tempfile.TemporaryDirectory() as directory:
+                    source, _, args, paths = candidate_fixture(Path(directory))
+                    args.keep_current_span = True
+                    rows = [json.loads(line) for line in source.read_bytes().splitlines()]
+                    rows.insert(0, {"type": "session_meta", "payload": {"history_mode": mode}})
+                    rows.insert(2, {"type": "world_state", "payload": {"prior": True}})
+                    start = len(rows) - 4
+                    if checkpoint != "none":
+                        payload = {"window_number": 2, "replacement_history": [{"type": "compaction"}]}
+                        if mode == "legacy":
+                            payload["resume_metadata"] = {}
+                        if checkpoint == "incomplete":
+                            del payload["window_number" if mode == "paginated" else "resume_metadata"]
+                        rows.insert(start + 2, {"type": "compacted", "payload": payload})
+                    if checkpoint == "rollback":
+                        rows.insert(start, {"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 1}})
+                    rows.insert(-2, {"type": "response_item", "payload": {
+                        "type": "custom_tool_call_output", "output": "evidence" * 200}})
+                    rows.extend([rows[1].copy(), rows[3].copy(), rows[-1].copy()])
+                    if mode == "paginated":
+                        for ordinal, row in enumerate(rows):
+                            row["ordinal"] = ordinal
+                    lines = [json.dumps(row, sort_keys=True).encode() for row in rows]
+                    source.write_bytes(b"\r\n".join(lines))
+                    self.assertEqual(run_candidate(args), 0)
+                    result = paths[1].read_bytes()
+                    if checkpoint == "valid":
+                        self.assertTrue(result.endswith(b"\r\n".join(lines[start:])))
+                        self.assertNotIn(b'"prior"', result)
+                    else:
+                        self.assertEqual(result, source.read_bytes())
+                    self.assertTrue(json.loads(paths[3].read_text())["policy"]["keep_current_span"])
+
     def test_paginated_chat_preserves_native_events_and_ordinals(self) -> None:
         rows = [
             {"ordinal": 40, "type": "event_msg", "payload": {"type": "task_started", "turn_id": "t"}},

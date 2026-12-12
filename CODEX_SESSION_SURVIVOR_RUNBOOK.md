@@ -9,6 +9,12 @@ MEGA.
 Use `chat_codex_session.py` unless reviewed, authored summaries require the v3
 flow documented in `README.md`.
 
+- **Moving on to a different task:** use the default. It keeps the last turn's
+  reasoning intact, but can discard earlier tool results and repeat setup on resume.
+- **Continuing unfinished work:** add `--keep-current-span` to step 3. It preserves
+  the latest checkpoint turn through the end, byte for byte. After a rewind or
+  without a usable checkpoint it keeps the entire file. Skip the swap if the hashes match.
+
 1. Compact in-session if needed, let the task finish, then `/exit`. A completed
    compact-only turn is supported; no extra message is required with the current
    checkpoint-metadata fix.

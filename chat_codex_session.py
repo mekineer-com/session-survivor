@@ -47,11 +47,17 @@ def parse_args() -> argparse.Namespace:
         default=20000,
         help="Keep at most this many chars per chat message.",
     )
-    parser.add_argument(
+    tail = parser.add_mutually_exclusive_group()
+    tail.add_argument(
         "--safe-tail-turns",
         type=int,
         default=1,
         help="Keep this many most recent turns in native safe-compacted Codex schema.",
+    )
+    tail.add_argument(
+        "--keep-current-span",
+        action="store_true",
+        help="Keep the latest checkpoint turn and all later records verbatim, or the whole file if none.",
     )
     parser.add_argument(
         "--max-tool-input-chars",
@@ -379,9 +385,31 @@ def compact_chat_records(
     return compacted
 
 
+def current_span_start(records: list[dict[str, Any]], paginated: bool) -> int:
+    """Match Codex select_input_compaction, keeping the checkpoint's entire turn."""
+    turn = -1
+    start = 0
+    for row in records:
+        if turn_boundary_type(row) == "task_started":
+            turn += 1
+        elif row.get("type") == "event_msg" and row["payload"].get("type") == "thread_rolled_back":
+            return 0  # A rewind can invalidate the checkpoint or hide earlier dialogue.
+        elif row.get("type") == "compacted":
+            payload = row["payload"]
+            usable = (
+                isinstance(payload.get("replacement_history"), list)
+                and payload.get("window_number") is not None
+                and (paginated or payload.get("resume_metadata") is not None)
+            )
+            start = max(0, turn) if usable else 0
+    return start
+
+
 def apply_old_compacted_anchor_policy(
     rows: list[dict[str, Any]],
     state: dict[str, int],
+    *,
+    keep_latest: bool = True,
 ) -> list[dict[str, Any]]:
     """Apply compacted-anchor policy across all old-history rows."""
     last_compacted_index = None
@@ -394,7 +422,7 @@ def apply_old_compacted_anchor_policy(
         if obj.get("type") != "compacted":
             filtered.append(obj)
             continue
-        if idx == last_compacted_index:
+        if keep_latest and idx == last_compacted_index:
             filtered.append(preserve_compacted_replacement_history(obj))
             state["kept_compacted_anchor"] += 1
         else:
@@ -533,7 +561,10 @@ def main() -> int:
     original_bytes = source.read_bytes()
     original_sha256 = sha256_bytes(original_bytes)
     original_validation = validate_jsonl_bytes(original_bytes)
-    records = [json.loads(line) for line in original_bytes.splitlines()]
+    lines = original_bytes.splitlines(keepends=True)
+    records = [json.loads(line) for line in lines]
+    if not args.keep_current_span:
+        del lines
 
     state = {
         "kept_chat_records": 0,
@@ -561,12 +592,6 @@ def main() -> int:
         "kept_old_user_message_events": 0,
         "messages_truncated": 0,
         "synthetic_timestamp_assigned": 0,
-        "safe_tail_reasoning_encrypted_removed": 0,
-        "safe_tail_tool_outputs_truncated": 0,
-        "safe_tail_tool_inputs_truncated": 0,
-        "safe_tail_agent_reasoning_truncated": 0,
-        "safe_tail_duplicated_instruction_messages": 0,
-        "safe_tail_scratch_artifacts_removed": 0,
     }
 
     format_warnings = core_format_warnings(records)
@@ -602,9 +627,11 @@ def main() -> int:
         )
     state["kept_header_records"] = len(header_rows)
 
-    safe_tail_turns = min(args.safe_tail_turns, len(turns))
-    old_turns = turns[:-safe_tail_turns] if safe_tail_turns else []
-    tail_turns = turns[-safe_tail_turns:] if safe_tail_turns else []
+    if args.keep_current_span:
+        split = current_span_start(records, paginated)
+    else:
+        split = max(0, len(turns) - args.safe_tail_turns)
+    old_turns, tail_turns = turns[:split], turns[split:]
     state["chat_compacted_old_turns"] = len(old_turns)
     state["kept_safe_tail_turns"] = len(tail_turns)
 
@@ -612,7 +639,9 @@ def main() -> int:
     for turn in old_turns:
         chat_rows.extend(compact_old_turn(turn, args, state, paginated=paginated))
 
-    old_history_rows = apply_old_compacted_anchor_policy(header_rows + chat_rows, state)
+    old_history_rows = apply_old_compacted_anchor_policy(
+        header_rows + chat_rows, state, keep_latest=not args.keep_current_span or not split
+    )
 
     safe_tail_state = {
         "reasoning_encrypted_removed": 0,
@@ -627,17 +656,18 @@ def main() -> int:
         for obj in turn:
             if obj.get("type") == "compacted":
                 row = preserve_compacted_replacement_history(obj)
+            elif args.keep_current_span or (
+                obj.get("type") == "response_item" and isinstance(obj.get("payload"), dict)
+                and obj["payload"].get("type") == "reasoning"
+            ):
+                # A reasoning shell without its encrypted payload can break the next tool round trip.
+                row = obj
             else:
                 row = compact_record(obj, args, safe_tail_state)
             safe_tail_rows.append(row)
 
     state["kept_safe_tail_records"] = len(safe_tail_rows)
-    state["safe_tail_reasoning_encrypted_removed"] = safe_tail_state["reasoning_encrypted_removed"]
-    state["safe_tail_tool_outputs_truncated"] = safe_tail_state["tool_outputs_truncated"]
-    state["safe_tail_tool_inputs_truncated"] = safe_tail_state["tool_inputs_truncated"]
-    state["safe_tail_agent_reasoning_truncated"] = safe_tail_state["agent_reasoning_truncated"]
-    state["safe_tail_duplicated_instruction_messages"] = safe_tail_state["duplicated_instruction_messages"]
-    state["safe_tail_scratch_artifacts_removed"] = safe_tail_state["scratch_artifacts_removed"]
+    state.update({f"safe_tail_{key}": value for key, value in safe_tail_state.items()})
 
     if not old_history_rows and not safe_tail_rows:
         raise SystemExit("No records survived filtering; refusing to write empty output file.")
@@ -648,10 +678,15 @@ def main() -> int:
         if (any(type(value) is not int or value < 0 for value in ordinals)
                 or any(a >= b for a, b in zip(ordinals, ordinals[1:]))):
             raise SystemExit("Invalid output paginated ordinals; no candidate published")
+
+    to_encode = old_history_rows if args.keep_current_span else output_rows
     compacted_bytes = b"".join(
         (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
-        for row in output_rows
+        for row in to_encode
     )
+    if args.keep_current_span:
+        compacted_bytes = compacted_bytes + b"".join(lines[-len(safe_tail_rows):]) if split else original_bytes
+        del lines
     compacted_validation = validate_jsonl_bytes(compacted_bytes)
     compacted_sha256 = sha256_bytes(compacted_bytes)
     generated_at = None
@@ -687,7 +722,8 @@ def main() -> int:
             "history_mode": history_mode,
             "profile": "codex-chat-resume-hybrid-safe-tail",
             "max_message_chars": args.max_message_chars,
-            "safe_tail_turns": args.safe_tail_turns,
+            "safe_tail_turns": len(tail_turns),
+            "keep_current_span": args.keep_current_span,
             "max_tool_input_chars": args.max_tool_input_chars,
             "max_reasoning_chars": args.max_reasoning_chars,
             "kept_roles": ["user", "assistant"],
@@ -732,7 +768,8 @@ def main() -> int:
     )
     manifest.setdefault("policy", {})
     manifest["policy"]["max_message_chars"] = args.max_message_chars
-    manifest["policy"]["safe_tail_turns"] = args.safe_tail_turns
+    manifest["policy"]["safe_tail_turns"] = len(tail_turns)
+    manifest["policy"]["keep_current_span"] = args.keep_current_span
     manifest["policy"]["max_tool_input_chars"] = args.max_tool_input_chars
     manifest["policy"]["max_reasoning_chars"] = args.max_reasoning_chars
     manifest["policy"]["kept_roles"] = ["user", "assistant"]
