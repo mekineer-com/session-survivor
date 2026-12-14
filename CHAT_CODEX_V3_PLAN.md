@@ -47,7 +47,7 @@ Build `chat_codex_v3.py` that consumes `WEEKLY_SUMMARIES.md` directly and prepar
     - `event_msg` `user_message` for the same summary in visible history
     - `event_msg` `task_complete`
 4. Keep recent safe tail turns structurally native (configurable, default `1`).
-5. Strip `compacted.payload.replacement_history` from the whole v3 output so Codex rebuilds from the visible weekly summaries.
+5. Current blocker: stripping `replacement_history` while keeping later checkpoint rows [can hide the summaries on resume](CODEX_CLI_SESSION_MEMORY.md#checkpoint-replay-and-message-order).
 
 ## Safety/Validation
 - Validate JSON decode on all output lines.

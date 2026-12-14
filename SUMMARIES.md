@@ -77,10 +77,11 @@ python3 chat_grok_v3.py /path/to/closed/grok/session \
 ```
 
 **Codex:** Add `--dry-run-only` to check date matching without writing files.
-V3 inserts the summaries as labeled user messages. Unlike ordinary cleanup,
-it removes stored context from all checkpoints, including recent ones, so
-Codex rebuilds from the summaries and remaining conversation on resume.
-The next native compaction creates a new checkpoint.
+V3 inserts summaries as labeled user messages and removes the saved history
+from remaining checkpoints. **Don't install a candidate with a checkpoint
+after the summaries.** On Codex 0.177.3, [resume can omit those summaries
+and earlier replies](CODEX_CLI_SESSION_MEMORY.md#checkpoint-replay-and-message-order)
+even when they appear in the file and on screen.
 
 **Grok:** Summaries replace the older dialogue in the model's chat. The
 display history remains available. Use `--current-chat-only` on subsequent

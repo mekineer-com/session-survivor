@@ -183,10 +183,9 @@ In [chat_codex_session.py](chat_codex_session.py):
 
 In [chat_codex_v3.py](chat_codex_v3.py):
 
-- Weekly-summary activation path:
-  - replaces matched old turn ranges with LLM-authored weekly summaries
-  - strips all compacted `replacement_history` fields so Codex rebuilds from visible summary rows
-  - keeps compacted row shells/messages and lets the next native compact create a fresh checkpoint
+V3 replaces matched turns with authored summaries. It strips checkpoint
+histories but keeps the checkpoint rows, triggering [limited replay](CODEX_CLI_SESSION_MEMORY.md#checkpoint-replay-and-message-order)
+when a checkpoint follows the summaries.
 
 ## Resume timing (Aster, 2026-12-12)
 

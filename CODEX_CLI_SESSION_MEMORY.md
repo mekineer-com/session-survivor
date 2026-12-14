@@ -1,6 +1,7 @@
 # Codex CLI Session Memory
 
-Source studied: fresh upstream OpenAI Codex clone at `/home/marcos/gemini-cli/codex-upstream-latest`, commit `be33f80bc6`.
+Original source map: OpenAI Codex `be33f80bc6`. For CLI 0.177.3 see
+[Checkpoint replay and message order](#checkpoint-replay-and-message-order).
 
 This file is about Codex CLI's JSONL memory mechanics, not `AGENTS.md` instruction loading.
 
@@ -122,14 +123,45 @@ Plain English:
 - `compacted.payload.message` may contain readable summary text; observed 5.6 remote compactions leave it empty and keep summary state in an encrypted compaction item.
 - `compacted.payload.replacement_history` is the machine checkpoint that actually resets the model's resumed memory.
 - native Codex compaction can store readable user messages inside `replacement_history`; assistant history may be represented only by a compaction/summary item, which can be encrypted or otherwise not human-readable. This follows `collect_user_messages()` and `build_compacted_history()` in `codex-rs/core/src/compact.rs`.
-- session-survivor weekly summaries are intentionally written as `[Codex]` user-message rows so native Codex compaction carries them forward as readable continuity memory.
+- Session Survivor writes labeled summaries as user messages. That makes them eligible for retention, not permanent.
 - a compacted row without `replacement_history` is still a real Codex row shape; do not delete it just because it looks empty.
 
-Important fallback behavior:
+## Checkpoint replay and message order
 
-- If the newest `replacement_history` is removed, Codex is forced to rebuild from visible rows instead.
-- That can make inserted v3 summary rows visible again, because they are ordinary `response_item` messages in the surviving JSONL.
-- The next compaction then creates a fresh `replacement_history` from that rebuilt active history plus newer messages/stuff.
+Codex CLI 0.177.3, reviewed by Aster, 2026-12-14. Neither budget below is
+the model's context window or a size limit on loading an intact checkpoint.
+
+- **Intact checkpoint:** [Resume](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/session/rollout_reconstruction.rs#L563)
+  installs the saved history in order, then replays later records. It
+  [restores saved token counts](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/session/mod.rs#L1979);
+  the initial meter need not reflect edits to earlier messages.
+- **Checkpoint without replacement history:** This is what Codex v3
+  leaves behind. On replay, [the legacy fallback](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/compact.rs#L757)
+  selects ordinary user text preceding that row, newest first, up to
+  20,000 estimated tokens. It can truncate the boundary message. It restores
+  source order, then adds the checkpoint's own message or `(no summary available)`.
+  Earlier assistant replies are not replayed. Later chat does not spend
+  this budget. There is no stored 20k list to rearrange.
+- **Next OpenAI remote compaction:** [Remote v2](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/compact_remote_v2.rs#L605)
+  shares 64,000 estimated tokens among eligible messages, newest first,
+  with explicit pins exempt. The encrypted summary is separate. Client
+  code cannot tell us which facts the service puts in that summary.
+
+**Order and identity serve different purposes.** Retention uses position,
+not a timestamp or message ID. Moving an old dossier just before a stripped
+checkpoint would give it priority over newer conversation. Codex also
+[matches retained messages](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/context_manager/history.rs#L593)
+by message ID, turn ID, role and text. Do not reuse a real message's ID for
+different prose. Inside an intact checkpoint, [paired metadata](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/history/src/rollout_payload.rs#L580)
+belongs to the item at the same position. A length mismatch invalidates
+the row; equal lengths alone do not establish correct pairing.
+
+**V3 test gap:** November's extension probe summarized the checkpoint turns
+themselves. In December's fictional native resumes with a later checkpoint,
+all 25 headings were on disk but only nine reached the first request, one
+partially. Longer intervening prompts left none. Check both sides of a
+recent exchange before and after a surviving checkpoint in the outgoing
+request, not just the file or display. Test the next compaction separately.
 
 ## Why Empty Compacted Rows Cause Walls
 
