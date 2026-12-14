@@ -170,7 +170,7 @@ creation binary or migration history was not independently established.
 
 ## Current Safeguards (Implemented)
 
-In [chat_codex_session.py](/home/marcos/apps-codex/session-survivor/chat_codex_session.py):
+In [chat_codex_session.py](chat_codex_session.py):
 
 - Hybrid chat resume path:
   - old history becomes chat-focused (`user`/`assistant` message text)
@@ -181,7 +181,7 @@ In [chat_codex_session.py](/home/marcos/apps-codex/session-survivor/chat_codex_s
   - aborts on Codex format drift
   - aborts when no `task_started` turns exist
 
-In [chat_codex_v3.py](/home/marcos/apps-codex/session-survivor/chat_codex_v3.py):
+In [chat_codex_v3.py](chat_codex_v3.py):
 
 - Weekly-summary activation path:
   - replaces matched old turn ranges with LLM-authored weekly summaries
@@ -206,6 +206,15 @@ in about 1.2 MB legacy or 1.4 MB paginated. Size alone did not explain a long
 startup, and cleaning an already indexed paginated thread saved no time here.
 
 ## Operator Guidance
+
+- Both Codex cleanup commands accept `--show-lineage` to inspect older provenance markers without rewriting the file. For ordinary cleanup, `--max-tool-input-chars` and `--max-reasoning-chars` limit retained text in recent turns. See the [runbook](CODEX_SESSION_SURVIVOR_RUNBOOK.md) before using those options.
+- To investigate a stalled session, close it and inspect a frozen copy. Start with timestamps and record types rather than dumping tool results:
+
+```sh
+cp /path/to/rollout-example.jsonl /path/to/rollout-example.jsonl.freeze
+tail -n 200 /path/to/rollout-example.jsonl.freeze | jq -r '.timestamp+" | "+.type'
+rg -n -M 200 '"status":"failed"|"type":"error"|429|timeout|task_complete' /path/to/rollout-example.jsonl.freeze
+```
 
 - Follow [normal chat maintenance](CODEX_SESSION_SURVIVOR_RUNBOOK.md#normal-chat-maintenance).
 - Keep destructive rewrites opt-in so forensics stay intact by default.

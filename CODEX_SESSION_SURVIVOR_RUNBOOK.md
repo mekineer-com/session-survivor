@@ -6,7 +6,7 @@ MEGA.
 ## Normal Chat Maintenance
 
 Use `chat_codex_session.py` unless reviewed, authored summaries require the v3
-flow documented in `README.md`.
+flow in [Writing and importing summaries](SUMMARIES.md).
 
 **Linked histories:** For a paginated revert or fork, use only the current
 `threads.rollout_path` from Codex's `state_5.sqlite`, in the original store.
@@ -35,7 +35,7 @@ can omit earlier messages on screen even if the model still receives them.
 3. Run from this repository with the exact session path and a new output folder:
 
 ```sh
-TARGET="/home/marcos/.codex/sessions/<...>/rollout-...jsonl"
+TARGET="${CODEX_HOME:-$HOME/.codex}/sessions/<...>/rollout-...jsonl"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 RUN="outputs/codex-chat-maintenance-$STAMP"
 
@@ -50,7 +50,7 @@ python3 chat_codex_session.py "$TARGET" --output-root "$RUN" --show-summary
    - candidate parses line by line as JSON
    - its first row retains the target session ID
    - existing authored summary rows remain
-   - the latest surviving native checkpoint payload is unchanged, including all messages, encrypted memory and paired metadata
+   - for ordinary cleanup, the latest surviving native checkpoint payload is unchanged, including all messages, encrypted memory and paired metadata
 5. Keep the full original in the run's `original/` tree. Copy the candidate to a
    temporary file beside the live target, validate it again, then rename it over
    the target. Just before renaming, recheck the live hash and, for paginated
