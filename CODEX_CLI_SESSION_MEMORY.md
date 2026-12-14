@@ -142,10 +142,13 @@ the model's context window or a size limit on loading an intact checkpoint.
   source order, then adds the checkpoint's own message or `(no summary available)`.
   Earlier assistant replies are not replayed. Later chat does not spend
   this budget. There is no stored 20k list to rearrange.
-- **Next OpenAI remote compaction:** [Remote v2](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/compact_remote_v2.rs#L605)
-  shares 64,000 estimated tokens among eligible messages, newest first,
-  with explicit pins exempt. The encrypted summary is separate. Client
-  code cannot tell us which facts the service puts in that summary.
+- **Next OpenAI remote compaction:** Codex [sends the active history](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/compact_remote_v2_attempt.rs#L99)
+  for summarization, not the session file. Only [after the summary returns](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/compact_remote_v2_installation.rs#L213)
+  does it [select messages to carry alongside it](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/compact_remote_v2.rs#L605):
+  64,000 estimated tokens shared newest first, with explicit pins exempt.
+  Older text can therefore inform the encrypted summary even if not copied
+  forward. Text already lost on resume cannot. The client cannot tell us
+  which facts the service chose.
 
 **Order and identity serve different purposes.** Retention uses position,
 not a timestamp or message ID. Moving an old dossier just before a stripped
