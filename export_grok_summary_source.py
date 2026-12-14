@@ -21,11 +21,11 @@ def collect(updates, first_prompt=0):
                 continue
             current = index
             prompt_stamp = row['timestamp']
-            rows.append((prompt_stamp, row['timestamp'], index, 'Marcos', event['content']['text']))
+            rows.append((prompt_stamp, row['timestamp'], index, 'User', event['content']['text']))
         elif kind == 'agent_message_chunk' and current is not None:
             text = event.get('content', {}).get('text')
             if isinstance(text, str) and text:
-                rows.append((prompt_stamp, row['timestamp'], current, 'Rook', text))
+                rows.append((prompt_stamp, row['timestamp'], current, 'Assistant', text))
     return rows
 
 
@@ -42,7 +42,7 @@ def export(session, output):
     rows = collect(read_rows(session / 'updates.jsonl'), first_prompt)
     if not rows:
         raise ValueError('No Grok dialogue found')
-    output.mkdir(parents=True)
+    output.mkdir(mode=0o700, parents=True)
     days = {}
     for prompt_stamp, stamp, index, role, text in rows:
         prompt_dt = datetime.fromtimestamp(prompt_stamp, timezone.utc)
@@ -53,7 +53,7 @@ def export(session, output):
     for day, items in sorted(days.items()):
         path = output / f'{day}.md'
         with path.open('w', encoding='utf-8') as handle:
-            handle.write(f'# Rook Conversation Source: {day} (UTC)\n\n')
+            handle.write(f'# Grok Conversation Source: {day} (UTC)\n\n')
             for dt, prompt, role, text in items:
                 handle.write(f'## {dt.isoformat()} | prompt {prompt} | {role}\n\n{text}\n\n')
         index_lines.append(f'- [{path.name}]({path.name}) | messages `{len(items)}`')

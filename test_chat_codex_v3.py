@@ -211,6 +211,7 @@ class ChatCodexV3Test(unittest.TestCase):
             source, _, _ = fixture(root)
             rows = collect_rows(source)
             output, _ = write_exports(rows, source, root, "raw", "phase_only")
+            self.assertEqual(output.stat().st_mode & 0o077, 0)
             before = (output / "INDEX.md").read_bytes()
             with self.assertRaisesRegex(SystemExit, "already exists"):
                 write_exports(rows[:2], source, root, "collapsed", "phase_only")

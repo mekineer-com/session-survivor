@@ -25,6 +25,8 @@ class ArtifactPublishPreservationTest(unittest.TestCase):
             publish_artifacts(source, original, root, artifacts, manifest)
             self.assertEqual(lock.read_bytes(), b"preserved")
             self.assertEqual([(path, path.read_bytes()) for path, _ in artifacts], artifacts)
+            for path, _ in artifacts:
+                self.assertEqual(path.stat().st_mode & 0o077, 0)
             before = {path: (path.read_bytes(), path.stat().st_mtime_ns, path.stat().st_ctime_ns)
                       for path, _ in artifacts}
             entries = set(root.rglob("*"))

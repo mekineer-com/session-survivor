@@ -55,7 +55,7 @@ def publish_artifacts(
     if source.resolve() in {path.resolve() for path, _ in artifacts}:
         raise ValueError("Source and output paths collide; refusing to overwrite the source.")
 
-    output_root.mkdir(parents=True, exist_ok=True)
+    output_root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (output_root / ".session-survivor-publish.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -70,6 +70,7 @@ def publish_artifacts(
                 path = staging / final.resolve().relative_to(output_root.resolve())
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
+                path.chmod(0o600)
                 staged[final] = path
             if source.read_bytes() != original_bytes:
                 raise RuntimeError("Source changed during candidate generation; outputs were not published.")

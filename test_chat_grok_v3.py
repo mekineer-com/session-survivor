@@ -59,6 +59,7 @@ class GrokV3Test(unittest.TestCase):
             updates.append(row)
         rows = collect(updates)
         self.assertEqual(rows[0][0], rows[1][0])
+        self.assertEqual([row[3] for row in rows], ['User', 'Assistant'])
 
     def test_export_uses_full_updates_until_v3_exists(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -80,6 +81,7 @@ class GrokV3Test(unittest.TestCase):
             write_rows(source / 'updates.jsonl', updates)
             output = root / 'export'
             export(source, output)
+            self.assertEqual(output.stat().st_mode & 0o077, 0)
             self.assertIn('Question 0', (output / '2026-08-06.md').read_text())
             chat.insert(1, {'type': 'user', 'synthetic_reason': 'unknown',
                             'content': [{'type': 'text', 'text': CONTINUITY_PREFIX}]})

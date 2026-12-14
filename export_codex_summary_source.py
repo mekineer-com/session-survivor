@@ -302,7 +302,7 @@ def write_exports(
     rel = relative_output_path(source)
     dest_dir = output_root / rel.with_suffix("")
     try:
-        dest_dir.mkdir(parents=True)
+        dest_dir.mkdir(mode=0o700, parents=True)
     except FileExistsError:
         raise SystemExit(f"Export directory already exists: {dest_dir}. Use a fresh --output-root.") from None
 
@@ -368,7 +368,7 @@ def write_exports(
         )
 
     index_lines.append("")
-    index_lines.append("## Sonnet Summary Prompting Notes")
+    index_lines.append("## Summary notes")
     index_lines.append("")
     index_lines.append("- Read files in listed order.")
     index_lines.append("- Stop and summarize at natural day/week boundaries.")
