@@ -116,7 +116,7 @@ even on the original. Don't rely on it to undo a change.
 If you haven't continued the session, close it and restore the verified
 original only if the current files still match the installed candidate.
 For paginated Codex sessions, [reset that file's display index](CODEX_SESSION_SURVIVOR_RUNBOOK.md#paginated-display-index)
-again before resuming.
+again with a fresh backup directory before resuming.
 
 If you cleaned up on Monday and spot a problem on Thursday, restoring
 Monday's backup alone would lose three days of work. Save the current

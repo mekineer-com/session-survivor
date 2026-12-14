@@ -71,6 +71,14 @@ index **after replacement and before resuming**. The report/manifest and
 even a correct replacement file can otherwise leave a stale display index.
 This applies to every paginated replacement, including repeated cleanup.
 
+**Rolling back?** Keep `MANIFEST` pointing to the original cleanup manifest
+for the file ID check. Before restoring the original, set `RUN` to a new
+private directory so the second reset preserves the first database snapshot:
+
+```sh
+RUN="$(mktemp -d outputs/rollback-XXXXXXXX)" || exit 1
+```
+
 Keep the target session closed. Other agents can remain open. Use the installed
 CLI's actual derived-history database path (adjust `INDEX` for a custom SQLite
 directory only for unlinked histories). Never delete the whole database or
@@ -88,7 +96,7 @@ as the target.
 
 ```sh
 INDEX="${CODEX_HOME:-$HOME/.codex}/thread_history_1.sqlite"
-# RUN is the unique maintenance output directory, with the original already saved.
+# RUN is the fresh directory for this installation or rollback.
 if test -f "$INDEX"; then
 test ! -e "$RUN/display-index-before.sqlite" || exit 1
 sqlite3 -bail -cmd '.timeout 5000' "$INDEX" ".backup '$RUN/display-index-before.sqlite'" || exit 1
