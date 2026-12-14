@@ -94,17 +94,15 @@ Choose how much recent work to keep:
   rewind or without a usable checkpoint it keeps the entire file. If the hashes
   match, skip the swap and the index reset.
 
-`chat_codex_session.py` keeps user and assistant messages, including attachments,
-and the setup records needed to avoid sending the tool list twice. It keeps
-checkpoints in the recent turns and the last one before them intact. Earlier
-checkpoints lose their `replacement_history` and paired metadata; readable
-summary text stays.
+`chat_codex_session.py` keeps user and assistant messages, including attachments.
+By default, it preserves checkpoints in the recent turns and the last checkpoint
+before them. Earlier checkpoints keep their readable summaries but lose their
+`replacement_history` and paired metadata.
 
 The default cleanup, summary export and v3 import account for rewinds before
 selecting turns. If display and prompt counts conflict, stop and inspect the
-original. Cleanup preserves continuation, not the ability to rewind to older
-checkpoints. It keeps display events, rebuilds missing legacy ones, closes
-dangling turns and removes stale errors and older legacy abort markers.
+original. You can continue the conversation after cleanup, but you may no
+longer be able to rewind to older checkpoints.
 
 Use either an explicit path or `--latest`. The latter selects the most recently
 modified rollout, which might not be the one you meant.
