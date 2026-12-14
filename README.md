@@ -17,9 +17,10 @@ many times. The CLI already compacts what it sends to the model.
   about the bug it revealed. Ordinary cleanup keeps the conversation and trims
   the log. A smaller file [can speed up resume](CODEX_SESSION_ANALYSIS.md#resume-timing-aster-2026-12-12),
   but the difference depends on how the CLI reads it.
-- **Want to choose what carries forward?** With [v3](#summary-policy), you supply dated summaries
-  written by a model and reviewed by you. They replace older exchanges when
-  the session resumes. Recent dialogue stays in full.
+- **Want to choose what carries forward?** Reading notes after each compaction
+  supplements the agent's existing memory. [V3](#summary-policy) lets you
+  periodically rebuild it from the original conversations. You can correct
+  errors in earlier summaries instead of passing them on to the next one.
 
 ### Saved history is not the same as working memory
 
