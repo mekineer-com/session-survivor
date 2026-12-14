@@ -12,13 +12,13 @@ from collections.abc import Iterable
 from itertools import chain
 from typing import Any
 
-from artifact_publish import publish_candidate, validate_jsonl_bytes
+from artifact_publish import OUTPUTS, publish_candidate, validate_jsonl_bytes
 from codex_safety import codex_history_mode, core_format_warnings, display_index_id
 from lineage import describe_lineage
 
 
 SESSION_ROOT = pathlib.Path(os.environ.get("CODEX_HOME", pathlib.Path.home() / ".codex")) / "sessions"
-DEFAULT_OUTPUT_ROOT = pathlib.Path("/home/marcos/apps-codex/session-survivor/outputs/codex-chat-resume-hybrid-safe-tail")
+DEFAULT_OUTPUT_ROOT = OUTPUTS / "codex-chat-resume-hybrid-safe-tail"
 PATCH_PLACEHOLDER = "[Compacted tool input"
 OUTPUT_PLACEHOLDER = "[Tool output"
 REASONING_PLACEHOLDER = "[Compacted agent reasoning"

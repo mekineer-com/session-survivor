@@ -8,13 +8,12 @@ import pathlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from artifact_publish import OUTPUTS
 from chat_codex_session import (SESSION_ROOT, latest_session, message_text_parts, relative_output_path,
                                 rewind_context, split_session_objects)
 from codex_safety import display_index_id
 
-DEFAULT_OUTPUT_ROOT = pathlib.Path(
-    "/home/marcos/apps-codex/session-survivor/outputs/codex-summary-source"
-)
+DEFAULT_OUTPUT_ROOT = OUTPUTS / "codex-summary-source"
 
 
 @dataclass

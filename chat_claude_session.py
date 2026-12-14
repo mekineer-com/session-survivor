@@ -11,7 +11,7 @@ import sys
 from types import SimpleNamespace
 from typing import Any
 
-from artifact_publish import publish_candidate, validate_jsonl_bytes
+from artifact_publish import OUTPUTS, publish_candidate, validate_jsonl_bytes
 from claude_records import (
     backfill_assistant_models,
     compact_record as compact_native_record,
@@ -19,7 +19,7 @@ from claude_records import (
 )
 
 
-DEFAULT_OUTPUT_ROOT = pathlib.Path("/home/marcos/apps-codex/session-survivor/outputs/claude-chat-resume")
+DEFAULT_OUTPUT_ROOT = OUTPUTS / "claude-chat-resume"
 COMMAND_WRAPPER_RE = re.compile(
     r"^\s*<command-name>.*?</command-name>\s*"
     r"<command-message>.*?</command-message>\s*"

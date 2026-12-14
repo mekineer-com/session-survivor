@@ -7,6 +7,9 @@ import shutil
 import tempfile
 
 
+OUTPUTS = pathlib.Path(__file__).resolve().parent / "outputs"
+
+
 def validate_jsonl_bytes(data: bytes) -> dict[str, int]:
     line_count = 0
     for line_count, line in enumerate(data.splitlines(), 1):

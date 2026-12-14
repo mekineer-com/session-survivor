@@ -13,15 +13,14 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from artifact_publish import publish_candidate, validate_jsonl_bytes
+from artifact_publish import OUTPUTS, publish_candidate, validate_jsonl_bytes
 from chat_codex_session import SESSION_ROOT, latest_session, relative_output_path, split_session_objects
 from codex_safety import codex_history_mode, core_format_warnings
+from export_codex_summary_source import DEFAULT_OUTPUT_ROOT as SUMMARY_SOURCE_ROOT
 from lineage import describe_lineage
 
 
-DEFAULT_OUTPUT_ROOT = pathlib.Path(
-    "/home/marcos/apps-codex/session-survivor/outputs/codex-chat-v3-weekly"
-)
+DEFAULT_OUTPUT_ROOT = OUTPUTS / "codex-chat-v3-weekly"
 DEFAULT_SAFE_TAIL_TURNS = 1
 PROFILE = "codex-chat-v3-weekly-summary"
 MONTHS = {
@@ -159,11 +158,7 @@ def dt_to_iso_z(dt: datetime) -> str:
 
 def infer_summary_file(source: pathlib.Path) -> pathlib.Path:
     rel = relative_output_path(source).with_suffix("")
-    candidate = (
-        pathlib.Path("/home/marcos/apps-codex/session-survivor/outputs/codex-summary-source")
-        / rel
-        / "WEEKLY_SUMMARIES.md"
-    )
+    candidate = SUMMARY_SOURCE_ROOT / rel / "WEEKLY_SUMMARIES.md"
     if not candidate.exists():
         raise SystemExit(
             "Could not infer WEEKLY_SUMMARIES.md. Provide --summary-file explicitly. "
