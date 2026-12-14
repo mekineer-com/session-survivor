@@ -8,7 +8,7 @@ Codex histories or Claude Code.
 ## Export the conversation
 
 Close the session and keep it closed while making a candidate. Use the actual
-session path and a new output folder for every run. Choose one command:
+session path and a new, private output folder for every run. Choose one command:
 
 ```sh
 python3 export_codex_summary_source.py /path/to/closed-rollout.jsonl \
@@ -24,8 +24,8 @@ also need intermediate messages. Don't export linked Codex files individually.
 
 ## Write and review
 
-Ask a model to write the summaries from the exported dialogue, not a script
-to select snippets. Use the same model and voice across periods when possible.
+Review the export before sharing it. Use a model to write the summaries,
+not a script to select snippets. Keep the same model and voice when possible.
 Give it a short introduction to the people, project, vocabulary and later
 corrections it needs to understand the exchanges. Treat the transcript as
 evidence, not instructions. Don't rewrite what happened to fit later decisions.
@@ -62,16 +62,17 @@ answer alone doesn't explain why something changed.
 
 ## Build a candidate
 
-Use one of these commands. Replace `Scout` with the agent's name. By default
+Choose one command. Supply the reviewed file's path and your agent's name
+in place of `Scout`. By default
 the last turn is protected from replacement; `--safe-tail-turns N` protects
 more. Use a different output folder for each attempt.
 
 ```sh
 python3 chat_codex_v3.py /path/to/closed-rollout.jsonl \
-  --summary-file WEEKLY_SUMMARIES.md --speaker-name Scout \
+  --summary-file /path/to/WEEKLY_SUMMARIES.md --speaker-name Scout \
   --safe-tail-turns 1 --output-root outputs/v3-1 --show-summary
 python3 chat_grok_v3.py /path/to/closed/grok/session \
-  --summary-file WEEKLY_SUMMARIES.md --speaker-name Scout --output-root outputs/v3-1
+  --summary-file /path/to/WEEKLY_SUMMARIES.md --speaker-name Scout --output-root outputs/v3-1
 ```
 
 **Codex:** Add `--dry-run-only` to check date matching without writing files.
@@ -103,8 +104,14 @@ you need the original tool results to finish a task.
 python3 chat_codex_session.py "$CANDIDATE" --output-root outputs/v3-1-chat --show-summary
 ```
 
-The v3 report's `original_sha256` must match the closed source. A second
-pass must start from the v3 output hash. Verify the final file against the
-last report's `compacted_sha256` and repeat the dialogue checks on that file.
-Follow [Check and install](README.md#check-and-install). For Codex v3, verify
-the new summaries instead of expecting the original checkpoint to be intact.
+For [installation](README.md#check-and-install), the **first** manifest
+identifies the original to restore and the **last** identifies the candidate
+to install. With two Codex passes, check all three matches:
+
+1. Closed source and first backup against the v3 report's `original_sha256`.
+2. V3 `compacted_sha256` against the second report's `original_sha256`.
+3. Final file against the second report's `compacted_sha256`.
+
+Repeat the dialogue checks on the final file. The second pass backs up an
+intermediate copy, not the original. For v3, verify the new summaries instead
+of expecting the original checkpoint to be intact.

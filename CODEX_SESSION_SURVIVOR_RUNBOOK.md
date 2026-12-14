@@ -13,8 +13,10 @@ flow in [Writing and importing summaries](SUMMARIES.md).
 Keep earlier files and their display rows intact. The cleaner checks incoming
 links in `sessions/` and `archived_sessions/` (compressed headers require
 `zstd`). If another file depends on the target, skip it. Linked cleanup
-requires the original display index beside the state database. A new store
-can omit earlier messages on screen even if the model still receives them.
+requires the original state and display databases in the rollout store
+(normally `$CODEX_HOME`). Linked histories with a separate SQLite directory
+are unsupported. A new store can omit earlier messages on screen even if
+the model still receives them.
 
 - **Moving on to a different task:** the default keeps the last turn's encrypted
   reasoning. Even in that turn it can shorten displayed reasoning and custom
@@ -61,7 +63,8 @@ python3 chat_codex_session.py "$TARGET" --output-root "$RUN" --show-summary
 
 ### Paginated Display Index
 
-For paginated histories, check the file ID before replacement, then reset its
+The commands below use `jq` and `sqlite3`. For paginated histories,
+check the file ID before replacement, then reset its
 index **after replacement and before resuming**. The report/manifest and
 `--show-summary` output flag this as
 `display_index_reset_required_after_swap`. The CLI caches byte positions, so
@@ -70,7 +73,8 @@ This applies to every paginated replacement, including repeated cleanup.
 
 Keep the target session closed. Other agents can remain open. Use the installed
 CLI's actual derived-history database path (adjust `INDEX` for a custom SQLite
-directory). Never delete the whole database or change `state_5.sqlite`.
+directory only for unlinked histories). Never delete the whole database or
+change `state_5.sqlite`.
 
 ```sh
 # MANIFEST is the manifest_path printed in step 3. Recheck before the swap.
@@ -78,8 +82,9 @@ RID="$(python3 -c 'import sys; from pathlib import Path; from codex_safety impor
 test "$RID" = "$(jq -er .policy.display_index_id "$MANIFEST")" || exit 1
 ```
 
-After the swap, use that file ID, **not** the conversation ID. They differ
-after a revert. Use the same Codex home as the target.
+After the swap (or after restoring the original), use that file ID, **not**
+the conversation ID. They differ after a revert. Use the same Codex home
+as the target.
 
 ```sh
 INDEX="${CODEX_HOME:-$HOME/.codex}/thread_history_1.sqlite"

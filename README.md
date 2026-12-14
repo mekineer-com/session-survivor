@@ -34,9 +34,9 @@ explains how we weigh those tradeoffs.
 
 ## Quick start
 
-**Close the session first.** From the repository root, use Python 3.11 or
-newer and run only the command for your CLI. Substitute your own paths and
-use a fresh output folder outside the session directory. For unfinished Codex
+**Close the session first.** Use Python 3.11+ on a Unix-like system. Run only
+the command for your CLI from the repository root. Substitute your own paths
+and use a fresh, private output folder outside the session. For unfinished Codex
 work, add `--keep-current-span`. For Grok with summaries, add `--current-chat-only`.
 
 | CLI | Session to select | Dated summaries |
@@ -76,7 +76,8 @@ prompts disagree, stop and check the original before proceeding.
 
 ### Claude
 
-Cleanup keeps text, native summaries, the session title and named agent.
+Cleanup keeps the selected conversation, native summaries, session title and
+named agent. Alternate replies abandoned by a rewind stay only in the backup.
 Older attachments, file snapshots and tool results are removed. By default
 the most recent turn retains more detail, but thinking blocks are removed
 and large tool results shortened. Use `--safe-tail-turns N` to keep more
@@ -114,6 +115,8 @@ even on the original. Don't rely on it to undo a change.
 
 If you haven't continued the session, close it and restore the verified
 original only if the current files still match the installed candidate.
+For paginated Codex sessions, [reset that file's display index](CODEX_SESSION_SURVIVOR_RUNBOOK.md#paginated-display-index)
+again before resuming.
 
 If you cleaned up on Monday and spot a problem on Thursday, restoring
 Monday's backup alone would lose three days of work. Save the current
