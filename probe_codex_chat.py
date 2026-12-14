@@ -458,11 +458,15 @@ try:
                 'type': 'message', 'role': 'user', 'content': [{'type': 'input_text',
                 'text': f'[Aster]\n\n##  Week of Apr {i + 1}, 2026\n\n{old_marker}_{i:02d}\n' + 'fictional ' * 800}]}}
                 for i in range(21)]
-            extension_source.write_text(''.join(json.dumps(row) + '\n' for row in [rows[0], *old_summaries, *rows[1:]]))
+            # Keep the final native turn on a different UTC day from the summary.
+            from datetime import date, timedelta
+            heading_day = date.fromisoformat(rows[0]['timestamp'][:10])
+            tomorrow = (heading_day + timedelta(days=1)).isoformat()
+            last = max(i for i, row in enumerate(rows) if row['payload'].get('type') == 'task_started')
+            tail = [dict(row, timestamp=tomorrow + row['timestamp'][10:]) for row in rows[last:]]
+            extension_rows = [rows[0], *old_summaries, *rows[1:last], *tail]
+            extension_source.write_text(''.join(json.dumps(row) + '\n' for row in extension_rows))
             new_summary = ROOT / 'extension-summary.md'
-            day = rows[0]['timestamp'][:10].split('-')
-            from datetime import date
-            heading_day = date(*map(int, day))
             new_summary.write_text(f'## Week of {heading_day:%b} {heading_day.day}, {heading_day.year}\n\n{new_marker}\n')
             extension_output = ROOT / 'extension-output'
             subprocess.run([sys.executable, str(REPO / 'chat_codex_v3.py'), str(extension_source),

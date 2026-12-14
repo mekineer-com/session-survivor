@@ -16,7 +16,6 @@ from typing import Any
 from artifact_publish import OUTPUTS, publish_candidate, validate_jsonl_bytes
 from chat_codex_session import SESSION_ROOT, latest_session, relative_output_path, split_session_objects
 from codex_safety import codex_history_mode, core_format_warnings
-from export_codex_summary_source import DEFAULT_OUTPUT_ROOT as SUMMARY_SOURCE_ROOT
 from lineage import describe_lineage
 
 
@@ -101,7 +100,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--summary-file",
-        help="Path to WEEKLY_SUMMARIES.md. If omitted, infer from outputs/codex-summary-source.",
+        help="Path to the reviewed summaries (required unless using --show-lineage).",
     )
     parser.add_argument(
         "--speaker-name",
@@ -154,17 +153,6 @@ def parse_iso_timestamp(ts: str | None) -> datetime | None:
 
 def dt_to_iso_z(dt: datetime) -> str:
     return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
-
-
-def infer_summary_file(source: pathlib.Path) -> pathlib.Path:
-    rel = relative_output_path(source).with_suffix("")
-    candidate = SUMMARY_SOURCE_ROOT / rel / "WEEKLY_SUMMARIES.md"
-    if not candidate.exists():
-        raise SystemExit(
-            "Could not infer WEEKLY_SUMMARIES.md. Provide --summary-file explicitly. "
-            f"Tried: {candidate}"
-        )
-    return candidate
 
 
 def extract_turn_info(turn: list[dict[str, Any]], fallback_dt: datetime) -> OldUnit:
@@ -445,11 +433,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         print(json.dumps(describe_lineage(source), indent=2, ensure_ascii=False))
         raise SystemExit(0)
 
-    summary_file = (
-        pathlib.Path(args.summary_file).expanduser().resolve()
-        if args.summary_file
-        else infer_summary_file(source)
-    )
+    if not args.summary_file:
+        raise SystemExit("Codex v3 requires --summary-file pointing to the reviewed summaries.")
+    summary_file = pathlib.Path(args.summary_file).expanduser().resolve()
     if not summary_file.exists():
         raise SystemExit(f"Summary file not found: {summary_file}")
 
@@ -498,18 +484,13 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     # A yearless heading can also refer to a turn in the protected tail.
     units = make_old_units(header_rows, turns, all_turn_dts)
     old_units = units[:-safe_tail_turns]
-    session_days = {unit.start_day for unit in units if unit.matchable and unit.start_day is not None}
-    matchable_positions = [idx for idx, unit in enumerate(old_units) if unit.matchable and unit.start_day is not None]
+    days = {i: unit.start_day for i, unit in enumerate(units) if unit.matchable and unit.start_day is not None}
 
     week_matches: list[dict[str, Any]] = []
     matched_positions: set[int] = set()
     week_by_start_position: dict[int, tuple[WeekBlock, int, int]] = {}
     for week in weeks:
-        week_positions = [
-            pos
-            for pos in matchable_positions
-            if old_units[pos].start_day is not None and week.start <= old_units[pos].start_day <= week.end
-        ]
+        week_positions = [pos for pos, day in days.items() if week.start <= day <= week.end]
         if not week_positions:
             week_matches.append(
                 {
@@ -526,8 +507,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             continue
         first_pos = min(week_positions)
         last_pos = max(week_positions)
-        if "," not in week.heading and any(week.matches_another_year(day) for day in session_days):
+        if "," not in week.heading and any(week.matches_another_year(day) for day in days.values()):
             raise SystemExit(f"Ambiguous summary dates; specify the year: {week.heading}")
+        if last_pos >= len(old_units):
+            raise SystemExit(f"Summary overlaps a protected turn: {week.heading}. End the summary earlier.")
         covered_positions = []
         for pos in range(first_pos, last_pos + 1):
             unit = old_units[pos]
@@ -616,7 +599,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "parsed_weeks": len(weeks),
             "inserted_week_summaries": inserted_week_summaries,
             "matched_old_turns": len(matched_positions),
-            "old_turns_total": len(matchable_positions),
+            "old_turns_total": sum(pos < len(old_units) for pos in days),
             "safe_tail_turns_kept_native": len(tail_turns),
             "kept_header_records": sum(1 for u in old_units if not u.matchable),
             "kept_safe_tail_records": len(tail_rows),

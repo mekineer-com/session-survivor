@@ -144,10 +144,16 @@ class ChatCodexV3Test(unittest.TestCase):
 
     def test_dry_run_writes_nothing(self):
         with tempfile.TemporaryDirectory() as directory:
-            _, _, args = fixture(Path(directory))
+            _, summary, args = fixture(Path(directory))
             args.dry_run_only = True
             report = run(args)
             self.assertIsNone(report["manifest_path"])
+            summary.write_text("## Week of May 1-8, 2026\n\nIncludes the protected turn.\n")
+            with self.assertRaisesRegex(SystemExit, "protected turn"):
+                run(args)
+            args.summary_file = None
+            with self.assertRaisesRegex(SystemExit, "requires --summary-file"):
+                run(args)
             self.assertFalse(Path(args.output_root).exists())
 
     def test_refuses_empty_map_and_source_collision(self):

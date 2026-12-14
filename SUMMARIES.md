@@ -62,10 +62,11 @@ answer alone doesn't explain why something changed.
 
 ## Build a candidate
 
-Choose one command. Supply the reviewed file's path and your agent's name
-in place of `Scout`. By default
-the last turn is protected from replacement; `--safe-tail-turns N` protects
-more. Use a different output folder for each attempt.
+Choose one command. Specify your reviewed file with `--summary-file` and
+replace `Scout` with your agent's name. Both importers keep the last turn
+in full. End your summaries before that turn's UTC day. If you protect more
+turns with `--safe-tail-turns N`, leave all their dates out of the summaries.
+Use a different output folder for each attempt.
 
 ```sh
 python3 chat_codex_v3.py /path/to/closed-rollout.jsonl \
