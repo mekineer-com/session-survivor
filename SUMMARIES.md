@@ -68,6 +68,8 @@ under one dated `## Period of` heading with `--replace-summaries`. The importer
 uses each prior block's heading, not its import time. Specify years on both
 the old and new blocks and cover each replaced block in full. For a range
 like `Dec 28-Jan 3, 2026`, the year describes December, not January.
+If a block lacks the importer's completion marker, v3 refuses to replace it:
+the heading alone could be pasted text.
 
 ## Build a candidate
 
@@ -90,8 +92,9 @@ V3 rebuilds the same session from labeled summaries and remaining dialogue.
 It drops every checkpoint, rendered setup, reasoning and tool exchanges in
 one pass. Protected turns keep dialogue, not tool results. If you still
 need those results, use [ordinary cleanup](README.md#codex) instead.
-No pre-exit compaction is needed. If v3 reports missing thread settings,
-resume the original with current Codex, finish one turn and close it.
+Compacting before exit is optional. If v3 reports missing thread settings,
+resume the original with its usual model and effort. Check both before
+completing one turn, then close the session and retry.
 Setup comes from the current configuration. App-server clients must
 resupply any custom developer instructions on resume.
 

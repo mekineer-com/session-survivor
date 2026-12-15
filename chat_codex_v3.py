@@ -193,12 +193,6 @@ def make_old_units(
     fallback_dt = min(all_turn_dts)
 
     for row in header_rows:
-        # Early imports could have a separate display row before the first turn.
-        if (units and row["type"] == "event_msg" and row["payload"].get("type") == "user_message"
-                and summary_heading(units[-1].rows[0])
-                and row["payload"]["message"] == "".join(message_text_parts(units[-1].rows[0]["payload"]["content"]))):
-            units[-1].rows.append(row)
-            continue
         if is_user_assistant_message_row(row):
             dt = parse_iso_timestamp(row.get("timestamp")) or fallback_dt
             units.append(
@@ -261,6 +255,8 @@ def parse_weekly_summaries(summary_text: str, anchor_year: int) -> list[WeekBloc
     current_lines: list[str] = []
 
     for line in lines:
+        if line.startswith(("##Week of ", "##Period of ")):
+            raise ValueError(f"Missing space after ## in summary heading: {line}")
         m = SUMMARY_HEADER_RE.match(line)
         if m:
             if current_heading is not None:
@@ -382,7 +378,7 @@ def replacement_day(unit: OldUnit, weeks: list[WeekBlock], replace: bool) -> dat
                 raise SystemExit(f"New block overlaps an existing authored summary: {prior.heading}")
             if len(blocks) != 1:
                 raise SystemExit("Only standalone summaries can be replaced.")
-            if unit.rows[0]["type"] == "event_msg" and not any(
+            if not any(
                 r["payload"].get("type") == "task_complete"
                 and (r["payload"].get("last_agent_message") or "").startswith("Inserted weekly continuity summary for ")
                 for r in unit.rows
@@ -424,8 +420,8 @@ def restore_settings(records: list[dict[str, Any]], header: list[dict[str, Any]]
     if settings:
         header.append(settings)
     elif any(r["type"] == "turn_context" and r["payload"].get("model") for r in records):
-        raise SystemExit("No saved thread settings. Resume the original with current Codex, "
-                         "complete one turn, close it and retry.")
+        raise SystemExit("No saved thread settings. Resume the original with its usual model and effort. "
+                         "Check both before completing one turn, then close it and retry.")
     if tools:
         meta["dynamic_tools"] = tools["tools"]
 
@@ -662,7 +658,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
 
 def main() -> int:
     args = parse_args()
-    report = run(args)
+    try:
+        report = run(args)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from None
     if args.show_summary:
         print(
             json.dumps(

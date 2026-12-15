@@ -1,7 +1,7 @@
 # Codex v3: clean reconstruction
 
-**Status (Aster, 2026-12-14):** Implemented and crew-reviewed for legacy
-sessions. Recheck the fixes and review the dossier before any personal swap.
+**Status (Aster, 2026-12-14):** Legacy reconstruction passed crew recheck.
+The personal swap is on hold pending the dossier, size check and approval.
 
 ## Design
 

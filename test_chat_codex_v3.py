@@ -56,7 +56,7 @@ class ChatCodexV3Test(unittest.TestCase):
                           "thread_id": owner, "thread_settings": {"model": name}}}
                          for owner, name in (("mine", "old"), ("mine", "new"), ("other", "foreign"))]
             source.write_text("".join(json.dumps(row) + "\n" for row in rows + snapshots[-1:]))
-            with self.assertRaisesRegex(SystemExit, "settings"):
+            with self.assertRaisesRegex(SystemExit, "settings.*model and effort"):
                 run(args)
             source.write_text("".join(json.dumps(row) + "\n" for row in rows + snapshots))
             result = run(args)
@@ -194,6 +194,9 @@ class ChatCodexV3Test(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "partially"):
                 run(args)
             summary.write_text("## Period of Apr 1-May 1, 2026\n\nDossier.")
+            source.write_text(source.read_text().replace("Apr 1-7, 2026", "Apr 1-7"))
+            with self.assertRaisesRegex(SystemExit, "Ambiguous prior summary year"):
+                run(args)
             combined = json.loads(json.dumps(old))
             combined[1]["payload"]["content"][0]["text"] += "\n## Week of May 2, 2026\n\nLater."
             source.write_text("".join(json.dumps(row) + "\n" for row in combined + rows))
@@ -234,7 +237,9 @@ class ChatCodexV3Test(unittest.TestCase):
                 run(args)
             args.dry_run_only = False
             source.write_text("".join(json.dumps(row) + "\n" for row in old[1:3] + turn("2026-05-10", "keep")))
-            self.assertNotIn("Earlier.", Path(run(args)["compacted_copy"]).read_text())
+            with self.assertRaisesRegex(SystemExit, "authored"):
+                run(args)
+            self.assertFalse(Path(args.output_root).exists())
 
     def test_hidden_setup_and_compactor_output_are_not_recent_dialogue(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -256,7 +261,28 @@ class ChatCodexV3Test(unittest.TestCase):
             self.assertEqual([r for r in out[4:] if r["type"] == "response_item"],
                              [msgs[1], msgs[3], mixed[1], mixed[2]])
 
+    def test_wrapper_origin_when_display_event_is_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, _, args = fixture(Path(directory))
+            rows = turn("2026-05-01", "old")
+            for kind in ("environments.environment_context", "user.text", "ordered"):
+                message = turn("2026-05-08", kind)
+                payload = message[1]["payload"]
+                payload["content"][0]["text"] = f"<environment_context>{kind}</environment_context>"
+                if kind == "ordered":
+                    message[1]["metadata"] = {"user_input_order": 0}
+                else:
+                    payload["internal_chat_message_metadata_passthrough"] = {"content_item_kinds": [kind]}
+                rows.extend(message)
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            for path in (source, Path(run(args)["compacted_copy"])):
+                self.assertEqual([r.text for r in collect_rows(path) if r.text.startswith("<environment_context>")],
+                                 ["<environment_context>user.text</environment_context>",
+                                  "<environment_context>ordered</environment_context>"])
+
     def test_rejects_empty_and_overlapping_summaries(self):
+        with self.assertRaisesRegex(ValueError, "heading"):
+            parse_weekly_summaries("## Week of May 1\nfirst\n##Week of May 8\nsecond", 2026)
         with self.assertRaisesRegex(ValueError, "non-empty body"):
             parse_weekly_summaries("## Week of May 1\n", 2026)
         with self.assertRaisesRegex(ValueError, "overlap"):

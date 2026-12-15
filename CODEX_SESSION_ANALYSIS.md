@@ -165,11 +165,6 @@ creation binary or migration history was not independently established.
   - internal scratch text can pollute synthetic summaries
 - Depth drift:
   - repeated compaction-on-compaction slowly degrades detail quality
-- Compacted-anchor weight:
-  - non-empty `payload.message` may contain readable summary text; observed 5.6 remote compactions leave it empty
-  - `payload.replacement_history` is a bulky machine bundle and can consume too much context
-  - dropping compacted rows with readable summaries may destroy useful memory
-  - empty compacted shells should not be invented or multiplied; preserve clean original placement unless they are proven repair artifacts
 
 ## Current Safeguards (Implemented)
 
@@ -178,7 +173,7 @@ In [chat_codex_session.py](chat_codex_session.py):
 - Hybrid chat resume path:
   - old history becomes chat-focused (`user`/`assistant` message text)
   - default cleanup preserves all checkpoints in the recent tail and the last checkpoint before it, including paired metadata
-  - default anchor behavior avoids duplicated/flooded empty compacted shells
+  - earlier checkpoints retain readable summaries; empty older records are dropped
   - default native tail is `1` turn (`--safe-tail-turns`)
 - Fail-loud guardrails:
   - aborts on Codex format drift

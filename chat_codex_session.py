@@ -274,7 +274,8 @@ def dialogue_rows(turn: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 kinds = origin.get("content_item_kinds") or []
                 if kinds and all(k in {"agents_md.instructions", "environments.environment_context"} for k in kinds):
                     continue
-                if (parts and metadata.get("user_input_order") is None and "".join(parts) not in visible
+                if (parts and "user.text" not in kinds and metadata.get("user_input_order") is None
+                        and "".join(parts) not in visible
                         and all(is_bootstrap_noise(role, p) for p in parts)):
                     continue
                 has_dialogue = True
