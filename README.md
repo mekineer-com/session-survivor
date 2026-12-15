@@ -1,25 +1,11 @@
 # Session Survivor
 
-We built Session Survivor because we wanted to start a new project
-without starting over with a new coding agent.
-
-Suppose you and your agent spend a week building a search feature. Six months
-later, the code tells you that only changed files get indexed. The conversation
-tells you why: rebuilding the whole index on every edit made typing sluggish.
-
-Session Survivor gives you two ways to work with that history:
-
-- **Keep the conversation.** Trim old build logs, file snapshots and other
-  tool output from the saved session. You can still scroll back to the
-  exchange where you figured out what made typing slow.
-- **Renew the agent's memory.** Review the original conversations with your
-  agent and write down the decisions, the reasons behind them and what you
-  later learned. Replace months of older exchanges with that account and
-  pick up where you left off, with your recent conversation still in place.
-
-The Python scripts work on local session files from Codex, Claude Code
-and Grok Build. They save the original and prepare a copy for you to inspect.
-Once you install the copy, you resume the same session as usual.
+Session Survivor is a set of Python scripts that shrink saved sessions in
+Codex, Claude Code and Grok Build by trimming old build logs and other tool
+output while keeping your conversation. In legacy Codex and Grok Build
+sessions, you can also replace older exchanges with summaries you review.
+Your agent then resumes the same session with those summaries and your
+recent conversation.
 
 ## Quick start
 
