@@ -1,33 +1,30 @@
-# Session Survivor
+# Session Survivor: Rebuild your coding agent's memory from past conversations
 
-**We made Session Survivor because we wanted to keep our agents.**
+Session Survivor lets you renew your agent's existing memory rather than maintain a second memory system alongside it.
 
-A project briefing can tell a new agent what we built. We wanted to keep
-working with the agent who was there while we built it.
+As conversations grow, coding agents automatically summarize older exchanges. Repeated summarization can accumulate inaccuracies and lose important details. Session Survivor lets you reconstruct that memory from the original conversations, choosing which experiences, decisions and lessons to preserve.
 
-Codex CLI already has a way to carry that experience forward. As our
-conversation grows, Codex summarizes earlier exchanges to make room for
-new ones. A mistake in one summary can find its way into the next.
-
-We could give the agent a file of corrections to read every time we start
-work. Instead, Session Survivor lets us go back to the original conversations,
-write a better account of what happened and put it directly into the same
-session. The next time Codex summarizes our work, it starts from that account
-and our recent conversation. **There's only one memory system to maintain.**
+When Codex reads a file or runs a command, it saves the output alongside
+your conversation. After a compaction (automatic or via `/compact`), Codex
+builds the model's context from the summary and messages it kept at that
+point, plus everything since. The original records from before that
+compaction stay on disk, but Codex no longer uses them to build that
+context. Session Survivor removes the old tool output and keeps the
+conversation.
+In [our Codex tests](CODEX_SESSION_ANALYSIS.md#resume-timing-aster-2026-12-12),
+cleanup reduced a **166 MB** session to **about 1.3 MB** while keeping all
+401 prompts and their replies.
 
 ## Quick start
 
-To replace older exchanges with a reviewed account, follow the [summary guide](SUMMARIES.md).
+To rebuild memory, follow the [summary guide](SUMMARIES.md).
+To shrink the file and keep the conversation, use the cleanup commands below.
 
-For a smaller session file with the conversation intact, use the Python
-cleanup scripts below. They trim the text saved when your agent reads files
-and runs commands.
-
-| CLI | Session to select | [Memory renewal (v3)](#summary-policy) |
-| --- | --- | --- |
-| [Codex](#codex) | Current rollout in `~/.codex/sessions/` | Legacy sessions only |
-| [Claude Code](#claude) | Session file in `~/.claude/projects/` | No |
-| [Grok Build](#grok-build) | Whole session directory in `~/.grok/sessions/` | Yes, oldest exchanges first |
+| CLI | Session to select |
+| --- | --- |
+| [Codex](#codex) | Current rollout in `~/.codex/sessions/` |
+| [Claude Code](#claude) | Session file in `~/.claude/projects/` |
+| [Grok Build](#grok-build) | Whole session directory in `~/.grok/sessions/` |
 
 Close the session. From the repository root, run the command for your CLI
 using Python 3.11+ on a Unix-like system. Substitute your own paths and use a
@@ -46,14 +43,17 @@ prints a cleanup report. Use `--help` to see all options.
 
 ## Difficulties
 
+**Which sessions support memory renewal?** [V3](#summary-policy) rebuilds
+legacy Codex sessions and Grok Build sessions (oldest exchanges first).
+Claude Code and paginated Codex sessions support ordinary cleanup only.
+
 **What you can scroll back to and what the agent remembers are different.**
 As a conversation grows, the coding tool summarizes older exchanges to fit
 the model's working memory. The full exchange can still be in the session
 file long after a detail has disappeared from the [model's view](CODEX_CLI_SESSION_MEMORY.md#what-actually-becomes-model-memory).
 
-**File size and startup time can tell different stories.** We [tested both Codex formats](CODEX_SESSION_ANALYSIS.md#resume-timing-aster-2026-12-12)
-with a fictional session containing 166 MB of mostly tool output. Cleanup
-reduced it to about 1.3 MB. The older format opened faster.
+**File size and startup time can tell different stories.** In our test
+with a fictional conversation, the older Codex format opened faster after cleanup.
 The newer format with a cached index took half a second either way.
 [When to run Session Survivor](SESSION_SURVIVOR_CADENCE_RESEARCH.md)
 
