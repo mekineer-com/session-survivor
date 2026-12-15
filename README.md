@@ -1,16 +1,19 @@
 # Session Survivor
 
-Session Survivor is a set of Python scripts that shrink saved sessions in
-Codex, Claude Code and Grok Build by trimming old build logs and other tool
-output while keeping your conversation. In legacy Codex and Grok Build
-sessions, you can also replace older exchanges with summaries you review.
-Your agent then resumes the same session with those summaries and your
-recent conversation.
+Codex, Claude Code and Grok Build save more than your conversation. When
+your agent reads a file or runs a command, the text it sees can also become
+part of the saved session. Session Survivor trims that accumulated text
+while keeping your conversation, so you can resume the same session from
+a smaller file.
+
+In Grok Build and the older Codex session format, you can also replace
+older exchanges with summaries you review. Your agent then picks up with
+those summaries and your recent conversation.
 
 ## Quick start
 
-To renew memory, follow the [summary guide](SUMMARIES.md). To keep the
-conversation and trim tool output, use the cleanup commands below.
+To replace older exchanges, follow the [summary guide](SUMMARIES.md).
+To keep the conversation, use the Python cleanup scripts below.
 
 | CLI | Session to select | [Memory renewal (v3)](#summary-policy) |
 | --- | --- | --- |
@@ -40,8 +43,9 @@ As a conversation grows, the coding tool summarizes older exchanges to fit
 the model's working memory. The full exchange can still be in the session
 file long after a detail has disappeared from the [model's view](CODEX_CLI_SESSION_MEMORY.md#what-actually-becomes-model-memory).
 
-**File size and startup time can tell different stories.** In [our Codex tests](CODEX_SESSION_ANALYSIS.md#resume-timing-aster-2026-12-12),
-cleanup reduced 166 MB to about 1.3 MB. The older format opened faster.
+**File size and startup time can tell different stories.** We [tested both Codex formats](CODEX_SESSION_ANALYSIS.md#resume-timing-aster-2026-12-12)
+with a fictional session containing 166 MB of mostly tool output. Cleanup
+reduced it to about 1.3 MB. The older format opened faster.
 The newer format with a cached index took half a second either way.
 [When to run Session Survivor](SESSION_SURVIVOR_CADENCE_RESEARCH.md)
 
