@@ -1,19 +1,27 @@
 # Session Survivor
 
-Codex, Claude Code and Grok Build save more than your conversation. When
-your agent reads a file or runs a command, the text it sees can also become
-part of the saved session. Session Survivor trims that accumulated text
-while keeping your conversation, so you can resume the same session from
-a smaller file.
+**We made Session Survivor because we wanted to keep our agents.**
 
-In Grok Build and the older Codex session format, you can also replace
-older exchanges with summaries you review. Your agent then picks up with
-those summaries and your recent conversation.
+A project briefing can tell a new agent what we built. We wanted to keep
+working with the agent who was there while we built it.
+
+Codex CLI already has a way to carry that experience forward. As our
+conversation grows, Codex summarizes earlier exchanges to make room for
+new ones. A mistake in one summary can find its way into the next.
+
+We could give the agent a file of corrections to read every time we start
+work. Instead, Session Survivor lets us go back to the original conversations,
+write a better account of what happened and put it directly into the same
+session. The next time Codex summarizes our work, it starts from that account
+and our recent conversation. **There's only one memory system to maintain.**
 
 ## Quick start
 
-To replace older exchanges, follow the [summary guide](SUMMARIES.md).
-To keep the conversation, use the Python cleanup scripts below.
+To replace older exchanges with a reviewed account, follow the [summary guide](SUMMARIES.md).
+
+For a smaller session file with the conversation intact, use the Python
+cleanup scripts below. They trim the text saved when your agent reads files
+and runs commands.
 
 | CLI | Session to select | [Memory renewal (v3)](#summary-policy) |
 | --- | --- | --- |
@@ -122,10 +130,6 @@ For [Claude](CLAUDE_SESSION_ANALYSIS.md) and [Grok](GROK_SESSION_ANALYSIS.md),
 keep both versions for manual recovery.
 
 ## Summary policy
-
-Reading notes after each compaction supplements the agent's existing memory.
-Rebuilding from the original conversations lets you correct earlier summaries
-instead of carrying their mistakes forward.
 
 For legacy Codex and Grok Build sessions, have a model draft dated summaries,
 review them against the conversation, then use the v3 scripts to import them.
