@@ -1,50 +1,41 @@
 # Session Survivor
 
-**Preserve the experience you and your coding agent have built up together.**
+We built Session Survivor because we wanted to start a new project
+without starting over with a new coding agent.
 
-After months on a project, the useful part of a conversation might be why
-you ruled out three approaches before settling on a fourth. Session Survivor
-lets you keep that history and continue the same session in Codex, Claude Code
-or Grok Build.
+Suppose you and your agent spend a week building a search feature. Six months
+later, the code tells you that only changed files get indexed. The conversation
+tells you why: rebuilding the whole index on every edit made typing sluggish.
 
-## When is it worth using?
+Session Survivor gives you two ways to work with that history:
 
-If your session resumes quickly and the agent picks up where you left off,
-there's no need to rewrite it just because it's large or has been compacted
-many times. The CLI already compacts what it sends to the model.
+- **Keep the conversation.** Trim old build logs, file snapshots and other
+  tool output from the saved session. You can still scroll back to the
+  exchange where you figured out what made typing slow.
+- **Renew the agent's memory.** Review the original conversations with your
+  agent and write down the decisions, the reasons behind them and what you
+  later learned. Replace months of older exchanges with that account and
+  pick up where you left off, with your recent conversation still in place.
 
-- **Too much on disk?** A build log can take up more space than the conversation
-  about the bug it revealed. Ordinary cleanup keeps the conversation and trims
-  the log. A smaller file [can speed up resume](CODEX_SESSION_ANALYSIS.md#resume-timing-aster-2026-12-12),
-  but the difference depends on how the CLI reads it.
-- **Want to choose what carries forward?** Reading notes after each compaction
-  supplements the agent's existing memory. [V3](#summary-policy) lets you
-  periodically rebuild it from the original conversations. You can correct
-  errors in earlier summaries instead of passing them on to the next one.
-
-### Saved history is not the same as working memory
-
-A message can still be in the file without reaching the model on every turn.
-In [one Codex session](CODEX_SESSION_ANALYSIS.md#native-compaction-and-authored-memory),
-30 summaries were on disk but only 12 were separately readable in the latest
-checkpoint. We can't tell which other details survived in its encrypted memory.
-
-Longer context can weaken recall, and another round of summarizing can lose
-detail. [When to run Session Survivor](SESSION_SURVIVOR_CADENCE_RESEARCH.md)
-explains how we weigh those tradeoffs.
+The Python scripts work on local session files from Codex, Claude Code
+and Grok Build. They save the original and prepare a copy for you to inspect.
+Once you install the copy, you resume the same session as usual.
 
 ## Quick start
 
-**Close the session first.** Use Python 3.11+ on a Unix-like system. Run only
-the command for your CLI from the repository root. Substitute your own paths
-and use a fresh, private output folder outside the session. For unfinished Codex
-work, add `--keep-current-span`. For Grok with summaries, add `--current-chat-only`.
+To renew memory, follow the [summary guide](SUMMARIES.md). To keep the
+conversation and trim tool output, use the cleanup commands below.
 
-| CLI | Session to select | Dated summaries |
+| CLI | Session to select | [Memory renewal (v3)](#summary-policy) |
 | --- | --- | --- |
 | [Codex](#codex) | Current rollout in `~/.codex/sessions/` | Legacy sessions only |
 | [Claude Code](#claude) | Session file in `~/.claude/projects/` | No |
 | [Grok Build](#grok-build) | Whole session directory in `~/.grok/sessions/` | Yes, oldest exchanges first |
+
+Close the session. From the repository root, run the command for your CLI
+using Python 3.11+ on a Unix-like system. Substitute your own paths and use a
+fresh, private output folder outside the session. For unfinished Codex work,
+add `--keep-current-span`. For Grok with summaries, add `--current-chat-only`.
 
 ```sh
 python3 chat_codex_session.py /path/to/rollout.jsonl --output-root outputs/codex-1 --show-summary
@@ -52,11 +43,21 @@ python3 chat_claude_session.py /path/to/claude.jsonl --output-root outputs/claud
 python3 chat_grok_session.py /path/to/grok/session-uuid --output-root outputs/grok-1
 ```
 
-Each command saves a copy of the original and prepares a replacement called
-the **candidate**. It doesn't change your session. `--show-summary` prints
-a short report about the cleanup, not a summary of your conversation.
-The Codex and Claude scripts default to `outputs/` beside the scripts.
-Use `--help` on a cleanup script to see all its options.
+Look in the output folder for the backup, the proposed replacement
+(the **candidate**) and a manifest listing their checksums. `--show-summary`
+prints a cleanup report. Use `--help` to see all options.
+
+## Difficulties
+
+**What you can scroll back to and what the agent remembers are different.**
+As a conversation grows, the coding tool summarizes older exchanges to fit
+the model's working memory. The full exchange can still be in the session
+file long after a detail has disappeared from the [model's view](CODEX_CLI_SESSION_MEMORY.md#what-actually-becomes-model-memory).
+
+**File size and startup time can tell different stories.** In [our Codex tests](CODEX_SESSION_ANALYSIS.md#resume-timing-aster-2026-12-12),
+cleanup reduced 166 MB to about 1.3 MB. The older format opened faster.
+The newer format with a cached index took half a second either way.
+[When to run Session Survivor](SESSION_SURVIVOR_CADENCE_RESEARCH.md)
 
 ### Codex
 
@@ -132,11 +133,15 @@ keep both versions for manual recovery.
 
 ## Summary policy
 
-For legacy Codex and Grok Build sessions, v3 imports reviewed, model-written
-summaries in place of older exchanges. Codex v3 starts fresh with those
-summaries and the remaining dialogue, not old checkpoints or tool results.
-The scripts don't write the summaries. See [Writing and importing summaries](SUMMARIES.md)
-for the format, commands and checks, including how to extend an earlier run.
+Reading notes after each compaction supplements the agent's existing memory.
+Rebuilding from the original conversations lets you correct earlier summaries
+instead of carrying their mistakes forward.
+
+For legacy Codex and Grok Build sessions, have a model draft dated summaries,
+review them against the conversation, then use the v3 scripts to import them.
+Codex v3 starts fresh with those summaries and the remaining dialogue in place
+of old checkpoints and tool results. See [Writing and importing summaries](SUMMARIES.md)
+for the format, commands and checks.
 
 ## For contributors
 
