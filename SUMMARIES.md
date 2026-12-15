@@ -52,19 +52,25 @@ corrections against the original, especially exchanges where the final
 answer alone doesn't explain why something changed.
 
 - **Codex:** Each block must match a continuous range of older turns.
-  Ranges must not overlap or cross an existing summary. If you rewind,
-  export again and revise the affected blocks before importing.
+  If you rewind, export again and revise the affected blocks before importing.
 - **Grok:** Cover consecutive prompts starting with the oldest unsummarized
   prompt. Leave the most recent turn outside the date ranges. After v3,
   the exporter starts at the first remaining indexed prompt.
-- **Extending either:** Read earlier summaries for style, but import only
-  the new blocks. Keep a combined copy separately for reference.
+- **Extending either:** Import only the new blocks. Keep a combined copy
+  separately. Existing summaries stay in place by default.
+
+To consolidate Codex weeks into a dossier, keep the dated weeks as evidence.
+Write a current account by topic, including decisions, reasons and corrections.
+Keep citations and a timeline in your archive. Import the concise version
+under one dated `## Period of` heading with `--replace-summaries`. The importer
+uses each prior block's heading, not its import time. Give prior blocks
+explicit years and cover each replaced block in full.
 
 ## Build a candidate
 
 Choose one command. Specify your reviewed file with `--summary-file` and
-replace `Scout` with your agent's name. Both importers keep the last turn
-in full. End your summaries before that turn's UTC day. If you protect more
+replace `Scout` with your agent's name. End your summaries before the
+last turn's UTC day. If you protect more
 turns with `--safe-tail-turns N`, leave all their dates out of the summaries.
 Use a different output folder for each attempt.
 
@@ -76,12 +82,11 @@ python3 chat_grok_v3.py /path/to/closed/grok/session \
   --summary-file /path/to/WEEKLY_SUMMARIES.md --speaker-name Scout --output-root outputs/v3-1
 ```
 
-**Codex:** Add `--dry-run-only` to check date matching without writing files.
-V3 inserts summaries as labeled user messages and removes the saved history
-from remaining checkpoints. **Don't install a candidate with a checkpoint
-after the summaries.** On Codex 0.177.3, [resume can omit those summaries
-and earlier replies](CODEX_CLI_SESSION_MEMORY.md#checkpoint-replay-and-message-order)
-even when they appear in the file and on screen.
+**Codex:** Add `--dry-run-only` to check the dates before writing files.
+V3 rebuilds the same session from labeled summaries and remaining dialogue.
+It drops old checkpoints, rendered setup, reasoning and tool exchanges in
+one pass. Protected turns keep dialogue, not tool results. If you still
+need those results, use [ordinary cleanup](README.md#codex) instead.
 
 **Grok:** Summaries replace the older dialogue in the model's chat. The
 display history remains available. Use `--current-chat-only` on subsequent
@@ -93,27 +98,16 @@ Check the completed manifest and report. Every intended block must be present
 once, with no warnings. Compare the speaker, text, previous summaries and
 remaining dialogue with the source. Check that no withdrawn work reappears.
 
-For Codex, set `CANDIDATE` to the reported candidate path to list the headings:
+For Codex, list the candidate's headings and check that it has no old
+checkpoint. Substitute the path to the candidate under `compacted/`.
 
 ```sh
+CANDIDATE=/path/to/candidate.jsonl
 jq -r 'select(.type=="response_item" and .payload.role=="user") | .payload.content[]?.text // empty' "$CANDIDATE" | rg '^##\s+(Week|Period) of'
+jq -r 'select(.type=="compacted") | .type' "$CANDIDATE"  # expect no output
 ```
 
-Optionally trim remaining Codex tool output in a second pass. Skip this if
-you need the original tool results to finish a task.
-
-```sh
-python3 chat_codex_session.py "$CANDIDATE" --output-root outputs/v3-1-chat --show-summary
-```
-
-For [installation](README.md#check-and-install), the **first** manifest
-identifies the original to restore and the **last** identifies the candidate
-to install. With two Codex passes, check all three matches:
-
-1. Closed source and first backup against the v3 report's `original_sha256`.
-2. V3 `compacted_sha256` against the second report's `original_sha256`.
-3. Final file against the second report's `compacted_sha256`.
-
-Repeat the dialogue checks on the final file. The second pass backs up an
-intermediate copy, not the original. For v3, verify the new summaries instead
-of expecting the original checkpoint to be intact.
+The summaries and remaining dialogue must fit together in the model's
+context. [Install](README.md#check-and-install) the verified candidate
+directly. After resume, ask about one earlier decision and the last
+unfinished task. The next native compaction creates a fresh checkpoint.

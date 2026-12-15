@@ -184,9 +184,10 @@ In [chat_codex_session.py](chat_codex_session.py):
 
 In [chat_codex_v3.py](chat_codex_v3.py):
 
-V3 replaces matched turns with authored summaries. It strips checkpoint
-histories but keeps the checkpoint rows, triggering [limited replay](CODEX_CLI_SESSION_MEMORY.md#checkpoint-replay-and-message-order)
-when a checkpoint follows the summaries.
+V3 replaces matched turns with authored summaries and rebuilds the remaining
+dialogue without checkpoint rows or stale setup. The [native probe](probe_codex_chat.py)
+checks both sides of the conversation across a later compaction, regenerated
+instructions and tools, another compaction and a cold resume.
 
 ## Resume timing (Aster, 2026-12-12)
 

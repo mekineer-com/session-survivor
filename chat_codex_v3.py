@@ -14,7 +14,8 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from artifact_publish import OUTPUTS, publish_candidate, validate_jsonl_bytes
-from chat_codex_session import SESSION_ROOT, latest_session, relative_output_path, split_session_objects
+from chat_codex_session import (SESSION_ROOT, latest_session, message_text_parts,
+                                relative_output_path, rewind_context, split_session_objects)
 from codex_safety import codex_history_mode, core_format_warnings
 from lineage import describe_lineage
 
@@ -87,10 +88,7 @@ class OldUnit:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description=(
-            "Rewrite Codex old-history turns into weekly summary turns using "
-            "WEEKLY_SUMMARIES.md while keeping a structurally native safe tail."
-        )
+        description="Rebuild a legacy Codex session from reviewed summaries and remaining dialogue."
     )
     parser.add_argument("session", nargs="?", help="Path to Codex rollout JSONL.")
     parser.add_argument(
@@ -116,7 +114,11 @@ def parse_args() -> argparse.Namespace:
         "--safe-tail-turns",
         type=int,
         default=DEFAULT_SAFE_TAIL_TURNS,
-        help="Keep this many most recent turns unchanged.",
+        help="Protect this many recent turns from summarization (dialogue only).",
+    )
+    parser.add_argument(
+        "--replace-summaries", action="store_true",
+        help="Replace prior summaries fully covered by a new dated block.",
     )
     parser.add_argument(
         "--dry-run-only",
@@ -179,7 +181,7 @@ def extract_turn_info(turn: list[dict[str, Any]], fallback_dt: datetime) -> OldU
         end_dt = fallback_dt
     return OldUnit(
         rows=turn,
-        matchable=not any(is_authored_summary_row(row) for row in turn),
+        matchable=not any(summary_heading(row) for row in turn),
         start_dt=start_dt,
         end_dt=end_dt,
         model_context_window=model_context_window,
@@ -199,16 +201,14 @@ def is_user_assistant_message_row(row: dict[str, Any]) -> bool:
     return role in {"user", "assistant"}
 
 
-def is_authored_summary_row(row: dict[str, Any]) -> bool:
+def summary_heading(row: dict[str, Any]) -> str | None:
     if not is_user_assistant_message_row(row) or row["payload"].get("role") != "user":
-        return False
-    content = row["payload"].get("content")
-    if not isinstance(content, list):
-        return False
-    text = "\n".join(part.get("text", "") for part in content
-                     if isinstance(part, dict) and isinstance(part.get("text"), str))
+        return None
+    text = "\n".join(message_text_parts(row["payload"].get("content")))
     prefix = re.match(r"^\[[^\]\r\n]+\]\s*\n", text)
-    return bool(prefix and SUMMARY_HEADER_RE.match(text[prefix.end():].lstrip().split("\n", 1)[0]))
+    if prefix and (match := SUMMARY_HEADER_RE.match(text[prefix.end():].lstrip().split("\n", 1)[0])):
+        return match.group(1)
+    return None
 
 
 def make_old_units(
@@ -225,7 +225,7 @@ def make_old_units(
             units.append(
                 OldUnit(
                     rows=[row],
-                    matchable=not is_authored_summary_row(row),
+                    matchable=not summary_heading(row),
                     start_dt=dt,
                     end_dt=dt,
                     model_context_window=None,
@@ -392,25 +392,61 @@ def build_synthetic_week_turn(
     ]
 
 
-def strip_compacted_replacement_history(rows: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], int]:
-    stripped: list[dict[str, Any]] = []
-    count = 0
-    for row in rows:
-        if row.get("type") != "compacted":
-            stripped.append(row)
-            continue
-        payload = row.get("payload")
-        if not isinstance(payload, dict) or "replacement_history" not in payload:
-            stripped.append(row)
-            continue
-        new_payload = dict(payload)
-        new_payload.pop("replacement_history", None)
-        new_payload.pop("replacement_history_metadata", None)
-        new_row = dict(row)
-        new_row["payload"] = new_payload
-        stripped.append(new_row)
-        count += 1
-    return stripped, count
+def dialogue(turn: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Replay speech, not the old checkpoint or its setup baseline."""
+    events = [row["payload"] for row in turn if row["type"] == "event_msg"]
+    visible = {e["message"] for e in events if e["type"] == "user_message"}
+    compact_only = (any(e["type"] == "context_compacted" for e in events)
+                    and not any(e["type"] in {"user_message", "agent_message"} for e in events))
+    kept = []
+    for row in turn:
+        payload = row["payload"]
+        if row["type"] == "session_meta" or (row["type"] == "event_msg" and payload["type"] in {
+            "task_started", "task_complete", "turn_aborted", "user_message", "agent_message", "context_compacted",
+        }):
+            kept.append(row)
+        elif is_user_assistant_message_row(row):
+            if payload["role"] == "user":
+                parts = list(message_text_parts(payload.get("content")))
+                # Preserve pasted wrappers, mixed messages and image-only prompts.
+                if parts and all(map(rewind_context, parts)) and "".join(parts) not in visible:
+                    continue
+                compact_only = False
+            kept.append(row)
+    if compact_only:
+        kept = [row for row in kept if row["type"] != "response_item"]
+    return kept
+
+
+def restore_settings(records: list[dict[str, Any]], header: list[dict[str, Any]]) -> None:
+    # Keeping turn_context would suppress fresh setup. Save the tool version
+    # in session metadata and retain the thread's own settings snapshot.
+    meta = next((r["payload"] for r in header if r["type"] == "session_meta"), None)
+    if meta is None:
+        return
+    version = meta.get("multi_agent_version")
+    settings = tools = None
+    for row in reversed(records):
+        payload = row["payload"]
+        if row["type"] == "compacted":
+            payload = payload.get("resume_metadata") or {}
+            if tools is None:
+                tools = payload.get("dynamic_tools")
+        elif row["type"] == "dynamic_tools_updated" and tools is None:
+            tools = payload
+        elif (row["type"] == "event_msg" and payload.get("type") == "thread_settings_applied"
+              and payload.get("thread_id") == meta.get("id") and settings is None):
+            settings = row
+        if version is None and row["type"] in {"turn_context", "compacted"}:
+            version = payload.get("multi_agent_version")
+        if tools and tools.get("thread_id") != meta.get("id"):
+            tools = None
+    if version is not None:
+        meta["multi_agent_version"] = version
+    if settings:
+        header.append(settings)
+    if tools:
+        meta["dynamic_tools"] = tools["tools"]
 
 
 def run(args: argparse.Namespace) -> dict[str, Any]:
@@ -464,7 +500,6 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if not turns:
         raise SystemExit("Input session has no task_started turns.")
     safe_tail_turns = min(args.safe_tail_turns, len(turns))
-    tail_turns = turns[-safe_tail_turns:]
 
     all_turn_dts: list[datetime] = []
     for turn in turns:
@@ -482,15 +517,37 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         raise SystemExit(f"No week blocks parsed from summary file: {summary_file}")
 
     # A yearless heading can also refer to a turn in the protected tail.
-    units = make_old_units(header_rows, turns, all_turn_dts)
+    header_rows = dialogue(header_rows)
+    restore_settings(records, header_rows)
+    units = make_old_units(header_rows, [dialogue(turn) for turn in turns], all_turn_dts)
     old_units = units[:-safe_tail_turns]
     days = {i: unit.start_day for i, unit in enumerate(units) if unit.matchable and unit.start_day is not None}
+    replaced = 0
+    if args.replace_summaries:
+        # Prior blocks may carry the import date rather than the dates they describe.
+        for pos, unit in enumerate(units):
+            if unit.matchable:
+                continue
+            headings = [h for row in unit.rows if (h := summary_heading(row))]
+            if not headings:
+                continue
+            if "," not in headings[0] or sum(map(is_user_assistant_message_row, unit.rows)) != 1:
+                raise SystemExit("Replacing a summary requires a standalone block with an explicit year.")
+            start, end, _ = parse_week_range(headings[0], anchor_year, None)
+            for week in weeks:
+                if week.start <= end and start <= week.end:
+                    if start < week.start or end > week.end:
+                        raise SystemExit(f"New dates partially cover an existing summary: {headings[0]}")
+                    unit.matchable = True
+                    days[pos] = start
+                    replaced += 1
+                    break
 
     week_matches: list[dict[str, Any]] = []
     matched_positions: set[int] = set()
     week_by_start_position: dict[int, tuple[WeekBlock, int, int]] = {}
     for week in weeks:
-        week_positions = [pos for pos, day in days.items() if week.start <= day <= week.end]
+        week_positions = sorted(pos for pos, day in days.items() if week.start <= day <= week.end)
         if not week_positions:
             week_matches.append(
                 {
@@ -516,7 +573,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             unit = old_units[pos]
             if unit.matchable:
                 covered_positions.append(pos)
-            elif any(is_authored_summary_row(row) for row in unit.rows):
+            elif any(summary_heading(row) for row in unit.rows):
                 raise SystemExit(f"Summary range crosses an existing authored summary: {week.heading}")
         if covered_positions != week_positions:
             raise SystemExit(f"Summary range is not contiguous in session order: {week.heading}")
@@ -558,9 +615,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         inserted_week_summaries += 1
         i = last_pos + 1
 
-    tail_rows = [row for turn in tail_turns for row in turn]
+    tail_rows = [row for unit in units[-safe_tail_turns:] for row in unit.rows]
     out_rows = [*rebuilt_old_rows, *tail_rows]
-    out_rows, stripped_replacement_history = strip_compacted_replacement_history(out_rows)
     if not out_rows:
         raise SystemExit("Refusing to write empty output.")
     if inserted_week_summaries != sum(match["matched_turns"] > 0 for match in week_matches):
@@ -600,11 +656,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "inserted_week_summaries": inserted_week_summaries,
             "matched_old_turns": len(matched_positions),
             "old_turns_total": sum(pos < len(old_units) for pos in days),
-            "safe_tail_turns_kept_native": len(tail_turns),
-            "kept_header_records": sum(1 for u in old_units if not u.matchable),
+            "protected_turns": safe_tail_turns,
+            "replaced_prior_summaries": replaced,
+            "removed_checkpoints": sum(row["type"] == "compacted" for row in records),
             "kept_safe_tail_records": len(tail_rows),
             "rebuilt_old_records": len(rebuilt_old_rows),
-            "stripped_compacted_replacement_history": stripped_replacement_history,
         },
         "week_matches": week_matches,
         "warnings": [],
@@ -613,10 +669,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "history_mode": history_mode,
             "summary_file": str(summary_file),
             "speaker_name": args.speaker_name,
-            "safe_tail_turns": len(tail_turns),
+            "safe_tail_turns": safe_tail_turns,
             "dry_run_only": bool(args.dry_run_only),
             "summary_format": "weekly-markdown-verbatim",
-            "compacted_replacement_history": "stripped_to_activate_visible_weekly_summaries",
+            "history": "reviewed summaries and dialogue; regenerate setup without prior checkpoints",
             "synthetic_turn_shape": [
                 "event_msg.task_started",
                 "response_item.message(role=user, weekly continuity summary)",

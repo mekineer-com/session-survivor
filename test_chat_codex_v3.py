@@ -5,8 +5,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 
-from chat_codex_v3 import (build_synthetic_week_turn, make_old_units, parse_weekly_summaries,
-                           run, strip_compacted_replacement_history)
+from chat_codex_v3 import build_synthetic_week_turn, make_old_units, parse_weekly_summaries, run
 from export_codex_summary_source import ChatRow, collect_rows, write_exports
 
 
@@ -33,7 +32,7 @@ def fixture(root: Path, days=("2026-05-01", "2026-05-08")):
     summary.write_text("## Week of May 1\n\nA real summary.\n")
     args = SimpleNamespace(session=str(source), latest=False, summary_file=str(summary),
                            speaker_name="Codex", output_root=str(root / "output"), safe_tail_turns=1,
-                           dry_run_only=False, show_summary=False, show_lineage=False)
+                           dry_run_only=False, show_summary=False, show_lineage=False, replace_summaries=False)
     return source, summary, args
 
 
@@ -108,7 +107,7 @@ class ChatCodexV3Test(unittest.TestCase):
                 self.assertFalse(any("question 0" in json.dumps(row) for row in output))
                 self.assertTrue(any("question 1" in json.dumps(row) for row in output))
 
-    def test_checkpoint_history_and_metadata_are_removed_together(self):
+    def test_clean_reconstruction_keeps_dialogue_not_checkpoint_or_setup(self):
         with tempfile.TemporaryDirectory() as directory:
             source, _, args = fixture(Path(directory))
             rows = [json.loads(line) for line in source.read_text().splitlines()]
@@ -118,15 +117,60 @@ class ChatCodexV3Test(unittest.TestCase):
                 "replacement_history_metadata": [{"marker": 0}],
                 "future_field": 7,
             }}
-            rows.insert(-1, anchor)
+            rows.insert(0, {"type": "session_meta", "payload": {"id": "fictional"}})
+            marker = {"type": "event_msg", "payload": {"type": "context_compacted"}}
+            rows[-2:-2] = [
+                anchor, marker, {"type": "world_state", "payload": {"full": True}},
+                {"type": "turn_context", "payload": {"multi_agent_version": "v2"}},
+                {"type": "response_item", "payload": {"type": "function_call_output", "output": "old"}},
+                {"type": "response_item", "payload": {"type": "message", "role": "developer", "content": "old"}},
+                {"type": "response_item", "payload": {"type": "message", "role": "user",
+                 "content": "<environment_context>old</environment_context>"}},
+            ]
             source.write_text("".join(json.dumps(row) + "\n" for row in rows))
             before = source.read_bytes()
             report = run(args)
             output = [json.loads(line) for line in Path(report["compacted_copy"]).read_text().splitlines()]
-            kept = next(row for row in output if row.get("type") == "compacted")
-            self.assertEqual(kept["payload"], {"message": "Fictional readable summary", "future_field": 7})
-            self.assertEqual(strip_compacted_replacement_history([kept]), ([kept], 0))
+            self.assertEqual(output[0]["payload"], {"id": "fictional", "multi_agent_version": "v2"})
+            expected = turn("2026-05-08", "1")
+            expected.insert(2, marker)
+            self.assertEqual(output[5:], expected)
             self.assertEqual(source.read_bytes(), before)
+
+    def test_dossier_replaces_only_whole_periods_using_heading_dates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, summary, args = fixture(Path(directory))
+            rows = [json.loads(line) for line in source.read_text().splitlines()]
+            week = parse_weekly_summaries("## Week of Apr 1-7, 2026\n\nPrior week.", 2026)[0]
+            units = make_old_units([], [rows[:4]], [datetime(2026, 5, 1, tzinfo=timezone.utc)])
+            old = build_synthetic_week_turn(week, units, source, 0, "Scout")
+            source.write_text("".join(json.dumps(row) + "\n" for row in old + rows))
+            args.replace_summaries = True
+            summary.write_text("## Period of Apr 4-May 1, 2026\n\nDossier.")
+            with self.assertRaisesRegex(SystemExit, "partially"):
+                run(args)
+            summary.write_text("## Period of Apr 1-May 1, 2026\n\nDossier.")
+            result = run(args)
+            self.assertEqual([row.text for row in collect_rows(Path(result["compacted_copy"]))],
+                             ["[Codex]\n\n" + summary.read_text(), "question 1", "answer 1"])
+            self.assertIn("Prior week.", Path(result["original_copy"]).read_text())
+
+    def test_hidden_setup_and_compactor_output_are_not_recent_dialogue(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, _, args = fixture(Path(directory))
+            msgs = turn("2026-05-08", "keep")
+            pasted = "<environment_context>pasted</environment_context>"
+            msgs[1]["payload"]["content"][0]["text"] = pasted
+            msgs.insert(2, {"type": "event_msg", "payload": {"type": "user_message", "message": pasted}})
+            compact = turn("2026-05-07", "internal")
+            compact[1] = {"type": "event_msg", "payload": {"type": "context_compacted"}}
+            mixed = turn("2026-05-09", "mixed")
+            mixed[1]["payload"]["content"].append({"type": "input_text", "text": "<skill>extra</skill>"})
+            rows = turn("2026-05-01", "old") + compact + msgs + mixed
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            out = [json.loads(s) for s in Path(run(args)["compacted_copy"]).read_text().splitlines()]
+            self.assertEqual([r for r in out[4:] if r["type"] == "response_item"],
+                             [msgs[1], msgs[3], mixed[1], mixed[2]])
 
     def test_rejects_empty_and_overlapping_summaries(self):
         with self.assertRaisesRegex(ValueError, "non-empty body"):

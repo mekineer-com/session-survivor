@@ -135,13 +135,15 @@ the model's context window or a size limit on loading an intact checkpoint.
   installs the saved history in order, then replays later records. It
   [restores saved token counts](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/session/mod.rs#L1979);
   the initial meter need not reflect edits to earlier messages.
-- **Checkpoint without replacement history:** This is what Codex v3
-  leaves behind. On replay, [the legacy fallback](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/compact.rs#L757)
+- **Checkpoint without replacement history:** Older v3 builds left these
+  rows behind. On replay, [the legacy fallback](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/compact.rs#L757)
   selects ordinary user text preceding that row, newest first, up to
   20,000 estimated tokens. It can truncate the boundary message. It restores
   source order, then adds the checkpoint's own message or `(no summary available)`.
   Earlier assistant replies are not replayed. Later chat does not spend
   this budget. There is no stored 20k list to rearrange.
+- **No checkpoint (clean v3):** Codex replays the summaries and recent
+  dialogue directly, without that 20k cut. It regenerates the setup.
 - **Next OpenAI remote compaction:** Codex [sends the active history](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/compact_remote_v2_attempt.rs#L99)
   for summarization, not the session file. Only [after the summary returns](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/compact_remote_v2_installation.rs#L213)
   does it [select messages to carry alongside it](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/core/src/compact_remote_v2.rs#L605):
@@ -257,6 +259,13 @@ and the underlying transcript intact. This supports recall through the new
 opaque summary in this example, not superiority over ordinary compaction
 or persistence across repeated compactions. One trial per condition.
 
+**Importer check (Aster, 2026-12-14):** Repeated the long case with a
+fresh fictional source, prior week and logs in the input. Installed the
+`--replace-summaries` candidate unchanged in a disposable store. Both
+file checks passed. After hosted compaction, ordinary cleanup and cold
+resume, all six answers were correct, including a new assistant-only call
+sign. The model marked the unsupplied registration unknown.
+
 ## Why Empty Compacted Rows Cause Walls
 
 The TUI replay path renders each context-compaction item as `Context compacted`.
@@ -271,7 +280,7 @@ Context compacted
 
 That wall is UI replay noise. It does not prove the rows are useful model memory, but it also does not prove they are safe to delete from every file.
 
-## Fields That Matter To Codex Memory
+## Fields That Matter To Ordinary Cleanup
 
 Keep:
 

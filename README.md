@@ -133,7 +133,8 @@ keep both versions for manual recovery.
 ## Summary policy
 
 For legacy Codex and Grok Build sessions, v3 imports reviewed, model-written
-summaries in place of older exchanges. You choose the dates and what matters.
+summaries in place of older exchanges. Codex v3 starts fresh with those
+summaries and the remaining dialogue, not old checkpoints or tool results.
 The scripts don't write the summaries. See [Writing and importing summaries](SUMMARIES.md)
 for the format, commands and checks, including how to extend an earlier run.
 

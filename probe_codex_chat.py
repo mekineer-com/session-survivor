@@ -14,7 +14,6 @@ import tempfile
 import threading
 from unittest import TestCase
 
-from chat_codex_v3 import strip_compacted_replacement_history
 from codex_safety import display_index_id, recovery_bytes
 from export_codex_summary_source import collect_rows
 
@@ -58,7 +57,7 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
             return
         number = len(requests)
-        text = 'LOCAL_REPLY: PROBE_ONE PROBE_TWO PROBE_THREE'
+        text = 'ANSWER_' + last_user if last_user.startswith('V3_') else 'LOCAL_REPLY: PROBE_ONE PROBE_TWO PROBE_THREE'
         item = {'id': f'msg_local_{number}', 'type': 'message', 'role': 'assistant',
                 'status': 'completed', 'phase': 'final_answer',
                 'content': [{'type': 'output_text', 'text': text, 'annotations': []}]}
@@ -74,7 +73,11 @@ class Handler(BaseHTTPRequestHandler):
             reasoning = {'id': f'rs_{number}', 'type': 'reasoning', 'encrypted_content': 'fictional', 'summary': []}
             events.insert(-1, {'type': 'response.output_item.done', 'output_index': 1, 'item': reasoning})
             events[-1]['response']['output'].append(reasoning)
-        if last_user == 'PROBE_TOOL' and request['input'][-1]['type'] != 'function_call_output':
+        if request['input'][-1]['type'] == 'compaction_trigger':
+            checkpoint = {'type': 'compaction', 'id': f'cmp_{number}', 'encrypted_content': f'opaque_{number}'}
+            events[1:4] = [{'type': 'response.output_item.done', 'output_index': 0, 'item': checkpoint}]
+            events[-1]['response']['output'] = [checkpoint]
+        elif last_user == 'PROBE_TOOL' and request['input'][-1]['type'] != 'function_call_output':
             call = {'type': 'function_call', 'name': 'exec_command', 'id': f'fc_{number}',
                     'call_id': f'call_{number}', 'arguments': json.dumps({'cmd': 'printf NATIVE_42', 'login': False})}
             events[1:4] = [
@@ -97,14 +100,15 @@ server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 
-def setup(label):
+def setup(label, *, remote=False):
     base = ROOT / label
     base.mkdir()
     home = base / 'home'
     home.mkdir()
     store = base / 'codex'
     store.mkdir()
-    (store / 'config.toml').write_text(f'''model = "gpt-6.1-sol"
+    (store / 'config.toml').write_text(f'''model = "{'gpt-6.3-astra' if remote else 'gpt-6.1-sol'}"
+{'developer_instructions = "V3_DEVELOPER"' if remote else ''}
 model_provider = "local-probe"
 model_auto_compact_token_limit = 1000000
 web_search = "disabled"
@@ -117,6 +121,7 @@ base_url = "http://127.0.0.1:{server.server_port}/v1"
 wire_api = "responses"
 requires_openai_auth = false
 supports_websockets = false
+{'capabilities = { remote_compaction = "v2" }' if remote else ''}
 [analytics]
 enabled = false
 ''')
@@ -175,9 +180,9 @@ class Client:
         self.log.close()
 
 
-def profile(source, label, *args):
+def profile(source, label, *args, script='chat_codex_session.py'):
     output = ROOT / label
-    result = subprocess.run([sys.executable, str(REPO / 'chat_codex_session.py'), str(source),
+    result = subprocess.run([sys.executable, str(REPO / script), str(source),
                              '--output-root', str(output), '--show-summary', *args],
                             capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
@@ -377,6 +382,99 @@ def model_records(path):
     return [rows[start]['payload']] + [row['payload'] for row in rows[start + 1:] if row.get('type') == 'response_item']
 
 
+def check_v3_reconstruction():
+    work = ROOT / 'v3-work'
+    work.mkdir()
+    (work / 'AGENTS.md').write_text('V3_OLD_WORKSPACE')
+    settings = {'model': 'gpt-6.3-astra', 'modelProvider': 'local-probe', 'cwd': str(work),
+                'approvalPolicy': 'never', 'sandbox': 'read-only'}
+
+    def turn(client, text=None):
+        before = len(requests)
+        if text is None:
+            client.rpc('thread/compact/start', {'threadId': sid})
+        else:
+            client.rpc('turn/start', {'threadId': sid, 'input': [{'type': 'text', 'text': text}]})
+        completed = client.wait('turn/completed')['params']['turn']
+        assert completed['status'] == 'completed', completed
+        sent = requests[before]['input']
+        if text is None:
+            assert sent[-1]['type'] == 'compaction_trigger'
+        if text == 'PROBE_TOOL':
+            assert len(requests) == before + 2 and 'NATIVE_42' in requests[-1]['input'][-1]['output']
+        return sent
+
+    client = Client(setup('v3-source', remote=True))
+    try:
+        sid = client.rpc('thread/start', dict(settings, historyMode='legacy'))['thread']['id']
+        for prompt in ('V3_OLD', 'V3_REPLACED', None, 'V3_BEFORE', None, 'V3_AFTER'):
+            turn(client, prompt)
+        source = Path(client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})['thread']['path'])
+    finally:
+        client.close()
+
+    # Date the two replaced turns and their checkpoint before the surviving dialogue.
+    rows = [json.loads(line) for line in source.read_text().splitlines()]
+    assert sum(row['type'] == 'compacted' for row in rows) == 2
+    day = '01'
+    days = iter(('01', '08', '08', '15', '15', '15'))
+    for row in rows[1:]:
+        if row['payload'].get('type') == 'task_started':
+            day = next(days)
+        row['timestamp'] = '2026-04-' + day + row['timestamp'][10:]
+    source.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    weeks = ['## Week of Apr 1, 2026\n\nFIRST_DOSSIER', '## Week of Apr 8, 2026\n\nSECOND_DOSSIER']
+    summary = ROOT / 'v3.md'
+    summary.write_text('\n\n'.join(weeks))
+    candidate = profile(source, 'v3-import', '--summary-file', str(summary), script='chat_codex_v3.py')
+    (work / 'AGENTS.md').write_text('V3_WORKSPACE')
+    dialogue = [('user', '[Codex]\n\n' + week) for week in weeks] + [
+        ('user', 'V3_BEFORE'), ('assistant', 'ANSWER_V3_BEFORE'),
+        ('user', 'V3_AFTER'), ('assistant', 'ANSWER_V3_AFTER')]
+
+    def check_input(items, expected, checkpoints):
+        messages = [(item['role'], part['text']) for item in items if item.get('role') in ('user', 'assistant')
+                    for part in item['content'] if not part['text'].startswith(('# AGENTS.md', '<environment_context>'))]
+        history = messages[:messages.index(('user', 'PROBE_TOOL'))]
+        assert history == expected, ('v3 model dialogue', history)
+        assert [i['encrypted_content'] for i in items if i['type'] == 'compaction'] == checkpoints
+        wire = json.dumps(items)
+        assert 'V3_OLD_WORKSPACE' not in wire
+        for marker in ('V3_WORKSPACE', 'V3_DEVELOPER'):
+            assert wire.count(marker) == 1, (marker, wire.count(marker))
+        tools, = [item['tools'] for item in items if item['type'] == 'additional_tools']
+        assert any(tool['name'] == 'spawn_agent' for group in tools for tool in group.get('tools', []))
+
+    def resume(stage, candidate, checkpoints):
+        store = setup('v3-' + stage, remote=True)
+        path = store / 'sessions' / source.name
+        path.parent.mkdir()
+        shutil.copyfile(candidate, path)
+        client = Client(store)
+        try:
+            client.rpc('thread/resume', dict(settings, threadId=sid))
+            view = client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})
+            visible = [('user', value[0]['text']) if kind == 'userMessage' else ('assistant', value)
+                       for kind, value, _ in chat(view) if kind != 'contextCompaction']
+            assert visible[:len(dialogue)] == dialogue, ('v3 display', visible)
+            sent = turn(client, 'PROBE_TOOL')
+            if checkpoints:
+                # The small fixture's user text carries over; assistant replies no longer do.
+                check_input(sent, [pair for pair in dialogue if pair[0] == 'user'], checkpoints)
+                return
+            check_input(sent, dialogue, [])
+            check_input(turn(client), dialogue, [])
+            return path, f'opaque_{len(requests)}'
+        finally:
+            client.close()
+
+    path, opaque = resume('reconstructed', candidate, [])
+    cleaned = profile(path, 'v3-post-compact')
+    assert model_records(cleaned) == model_records(path)
+    resume('cold', cleaned, [opaque])
+    print('legacy PASS: v3 dialogue, display, setup, tools, remote compaction and cold resume', flush=True)
+
+
 try:
     print(subprocess.check_output([CODEX, '--version'], text=True).strip(), flush=True)
     for mode in ('legacy', 'paginated'):
@@ -430,28 +528,8 @@ try:
         assert candidate.read_bytes() == repeat.read_bytes(), 'cleanup is not idempotent'
         assert model_records(candidate) == original_model, 'active checkpoint/model records changed'
 
-        # V3 deliberately replaces native checkpoints with authored summaries.
-        # A readable shell must load; orphan metadata must trigger the negative control.
-        shell_rows, _ = strip_compacted_replacement_history(rows)
-        last_checkpoint = max(i for i, row in enumerate(rows) if row.get('type') == 'compacted')
-        marker = 'FICTIONAL_CHECKPOINT_SUMMARY'
-        shell_rows[last_checkpoint]['payload']['message'] = marker
-        for orphan in (False, True):
-            check_store = setup(mode + '-v3-shell-' + str(orphan))
-            check_rows = json.loads(json.dumps(shell_rows))
-            if orphan:
-                check_rows[last_checkpoint]['payload']['replacement_history_metadata'] = rows[last_checkpoint]['payload']['replacement_history_metadata']
-            check_path = check_store / 'sessions' / paths[0].name
-            check_path.parent.mkdir()
-            check_path.write_text(''.join(json.dumps(row) + '\n' for row in check_rows))
-            check = subprocess.run([CODEX, '-a', 'never', 'exec', '-s', 'read-only',
-                'resume', sid, '--skip-git-repo-check', '--json', 'SHELL_PROBE'],
-                env=environment(check_store), cwd=ROOT / 'work', capture_output=True, text=True, timeout=30)
-            assert check.returncode == 0, check.stderr
-            assert (marker in json.dumps(requests[-1]['input'])) == (not orphan), (mode, orphan)
-        print(mode, 'PASS: chat checkpoint preserved; v3 readable shell reaches model; orphan control rejected', flush=True)
-
         if mode == 'legacy':  # The v3 importer intentionally refuses paginated input.
+            check_v3_reconstruction()
             extension_source = ROOT / 'extension-source.jsonl'
             old_marker, new_marker = 'OLD_AUTHORED_MEMORY', 'NEW_AUTHORED_MEMORY'
             old_summaries = [{'type': 'response_item', 'timestamp': rows[0]['timestamp'], 'payload': {
