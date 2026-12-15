@@ -185,12 +185,12 @@ def collect_rows(source: pathlib.Path) -> list[ChatRow]:
 
 def assign_exchange_ids(rows: list[ChatRow]) -> None:
     exchange_id = 0
+    previous_turn = None
     for row in rows:
-        if row.role == "user":
+        if row.role == "user" or row.turn_id != previous_turn:
             exchange_id += 1
-        elif exchange_id == 0:
-            exchange_id = 1
         row.exchange_id = exchange_id
+        previous_turn = row.turn_id
 
 
 def collapse_rows(rows: list[ChatRow], assistant_selection: str) -> tuple[list[ChatRow], dict[str, int]]:
@@ -337,7 +337,7 @@ def write_exports(
                 f"- phase_only assistant rows dropped: `{mode_stats['phase_only_assistant_rows_dropped']}`"
             )
     index_lines.append("- Day policy: keep each native turn together under its start day (UTC).")
-    index_lines.append("- Turn label policy: use native turn id when present; otherwise use exchange id.")
+    index_lines.append("- Turn labels count turns in file order. Pre-turn messages use their exchange number.")
     index_lines.append("")
     index_lines.append("## Read Order")
     index_lines.append("")

@@ -240,6 +240,18 @@ class ChatCodexV3Test(unittest.TestCase):
             exported = collect_rows(source)
             self.assertTrue(all(row.turn_start.date().isoformat() == "2026-05-01" for row in exported))
 
+    def test_hidden_followup_does_not_replace_the_previous_days_answer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "session.jsonl"
+            followup = turn("2026-05-02", "helper")
+            followup[1]["payload"]["content"][0]["text"] = "<subagent_notification>done</subagent_notification>"
+            rows = turn("2026-05-01", "real") + followup
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            output, _ = write_exports(collect_rows(source), source, root / "out", "collapsed", "phase_then_heuristic")
+            self.assertIn("answer real", (output / "2026-05-01.md").read_text())
+            self.assertIn("answer helper", (output / "2026-05-02.md").read_text())
+
     def test_export_preserves_message_whitespace(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
