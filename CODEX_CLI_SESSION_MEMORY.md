@@ -168,28 +168,54 @@ request, not just the file or display. See the [reconstruction experiment](#lega
 
 ### Legacy reconstruction experiment
 
-Aster, 2026-12-14, CLI 0.177.3. Disposable legacy sessions, not a v3
-implementation. Adapted `probe_codex_chat.py` with provider capability
-`remote_compaction = "v2"`: capture the request ending in `compaction_trigger`
-and return a synthetic opaque compaction item. This tests what the CLI
-sends and retains, not what a hosted model understands or remembers.
+Aster, 2026-12-14. This measures what Codex sends and retains, not what
+a hosted model understands or remembers. It used a temporary adaptation
+of [the native probe](probe_codex_chat.py), not the stock test or a shipped
+reconstruction feature.
 
-The source included a prior authored week and three native compactions.
-Import a 59,385-character fictional dossier over the first period, then run
-ordinary cleanup. In the long case, 18 later exchanges (288,196 user
-characters) ended at a checkpoint. Compare the first resume and the next
-compaction request after a successful tool round trip:
+**How to repeat** (CLI 0.177.3, Session Survivor `789ccb6`):
+
+1. Use the probe's isolated homes, loopback server and legacy app-server
+   client. Set `capabilities = { remote_compaction = "v2" }` on the test
+   provider, select `gpt-6.3-astra`, and put distinct markers in the temporary
+   workspace's AGENTS.md and configured developer instructions. For a request
+   ending in `compaction_trigger`, return a single `compaction` output item
+   with a unique ID and dummy `encrypted_content`, not an assistant reply.
+2. Create two old exchanges and compact. Send 18 prompts numbered from zero
+   (`f"PART{i} " + "abcd " * 3200 + f"END{i}"`), each answered with
+   `ANSWER_PART{i}`. Compact halfway through and at the end. Repeat with
+   six numbered prompts and one `RECENT_JOB` exchange **after** the last
+   checkpoint. Close the client before editing any fixture.
+3. Give the old period through its checkpoint and the later turns distinct
+   UTC dates. Insert a still earlier synthetic week with its own marker.
+   Import only the old period as a dated v3 block with body
+   `"DOSSIER_START\n" + "history " * 7420 + "DOSSIER_END"`.
+   Compare the untouched source, v3 plus ordinary cleanup, v3 with all
+   `compacted` rows removed before cleanup, and the clean control below.
+4. Resume each copy in a fresh store. Compare visible turns separately from
+   the first outbound `input`. Send `PROBE_TOOL`, verify the `NATIVE_42`
+   result, then call `thread/compact/start`. In both the first request and
+   compaction request, check complete texts in order, not just headings.
+   Count setup markers and tool lists; check that `spawn_agent` is available.
+5. Send another prompt, close, run ordinary cleanup, resume and send one
+   more prompt. Compare both requests for the new opaque item, verbatim
+   carryover and setup. A successful resume alone misses silent omissions.
+
+**Long case:** 288,196 recent user characters. First resume and compaction
+request agreed on these counts:
 
 | Candidate | Dossier | Complete recent prompts / replies | Setup |
 |---|---|---|---|
-| Current v3 plus cleanup | Absent | 4 / 0 | Present |
+| Untouched source | Not imported | 15 / 0 | Present |
+| V3 plus cleanup | Absent | 4 / 0 | Present |
 | Remove checkpoint rows only | Full | 18 / 18 | Missing AGENTS and configured developer instructions |
 | Clean reconstruction below | Full | 18 / 18 | Present once |
 
-The clean control used the original session identity, display and turn
-events, one dossier instead of the superseded week, and the real dialogue
-of the fixture in order. Let Codex regenerate setup rather than replaying
-stale baselines. Preserve the effective [agent-tool version](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/history/src/lib.rs#L961)
+The clean control kept only session metadata, turn and display events
+(including `context_compacted`), the dossier and the fixture's recent
+user/assistant dialogue in order. Remove the superseded week as a whole
+turn. Let Codex regenerate setup rather than replaying stale baselines.
+Preserve the effective [agent-tool version](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/history/src/lib.rs#L961)
 in session metadata: dropping all turn contexts without it switched these
 fixtures from V2 to V1. Clearing only `world_state` missed developer instructions;
 in a partial rewrite retaining initial setup it duplicated AGENTS and tools.
