@@ -236,6 +236,48 @@ def rewind_context(content: Any) -> bool:
     ))
 
 
+def dialogue_rows(turn: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The same dialogue must be available to the summary writer and to v3."""
+    visible = set()
+    compacted = False
+    has_dialogue = False
+    for row in turn:
+        if row["type"] != "event_msg":
+            continue
+        event = row["payload"]
+        item = event.get("item", {})
+        if event["type"] == "user_message":
+            visible.add(event["message"])
+        elif item.get("type") == "UserMessage":
+            visible.add("".join(message_text_parts(item.get("content"))))
+        elif event["type"] == "context_compacted" or item.get("type") == "ContextCompaction":
+            compacted = True
+        elif event["type"] == "agent_message" or item.get("type") == "AgentMessage":
+            has_dialogue = True
+
+    kept = []
+    for row in turn:
+        payload = row["payload"]
+        if row["type"] == "session_meta" or (row["type"] == "event_msg" and payload["type"] in {
+            "task_started", "task_complete", "turn_aborted", "user_message", "agent_message", "context_compacted",
+        }):
+            kept.append(row)
+        elif row["type"] == "response_item" and payload.get("type") == "message":
+            role = payload.get("role")
+            if role == "user":
+                parts = list(message_text_parts(payload.get("content")))
+                # Don't mistake a pasted wrapper, mixed message or image for injected setup.
+                if parts and "".join(parts) not in visible and all(is_bootstrap_noise(role, p) for p in parts):
+                    continue
+                has_dialogue = True
+            elif role != "assistant":
+                continue
+            kept.append(row)
+    if compacted and not (visible or has_dialogue):
+        return [row for row in kept if row["type"] != "response_item"]
+    return kept
+
+
 def prompt_offsets(turn: list[dict[str, Any]]) -> list[int]:
     return [i for i, row in enumerate(turn)
             if row.get("type") == "response_item" and row["payload"].get("type") == "message"

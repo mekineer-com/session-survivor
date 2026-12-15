@@ -146,10 +146,19 @@ class ChatCodexV3Test(unittest.TestCase):
             old = build_synthetic_week_turn(week, units, source, 0, "Scout")
             source.write_text("".join(json.dumps(row) + "\n" for row in old + rows))
             args.replace_summaries = True
+            summary.write_text("## Period of Apr 1-May 1\n\nDossier.")
+            with self.assertRaisesRegex(SystemExit, "year"):
+                run(args)
             summary.write_text("## Period of Apr 4-May 1, 2026\n\nDossier.")
             with self.assertRaisesRegex(SystemExit, "partially"):
                 run(args)
             summary.write_text("## Period of Apr 1-May 1, 2026\n\nDossier.")
+            combined = json.loads(json.dumps(old))
+            combined[1]["payload"]["content"][0]["text"] += "\n## Week of May 2, 2026\n\nLater."
+            source.write_text("".join(json.dumps(row) + "\n" for row in combined + rows))
+            with self.assertRaisesRegex(SystemExit, "standalone"):
+                run(args)
+            source.write_text("".join(json.dumps(row) + "\n" for row in old + rows))
             result = run(args)
             self.assertEqual([row.text for row in collect_rows(Path(result["compacted_copy"]))],
                              ["[Codex]\n\n" + summary.read_text(), "question 1", "answer 1"])
@@ -163,11 +172,14 @@ class ChatCodexV3Test(unittest.TestCase):
             msgs[1]["payload"]["content"][0]["text"] = pasted
             msgs.insert(2, {"type": "event_msg", "payload": {"type": "user_message", "message": pasted}})
             compact = turn("2026-05-07", "internal")
-            compact[1] = {"type": "event_msg", "payload": {"type": "context_compacted"}}
+            compact[1]["payload"]["content"][0]["text"] = "[Compacted duplicate AGENTS instructions.]"
+            compact.insert(2, {"type": "event_msg", "payload": {"type": "context_compacted"}})
             mixed = turn("2026-05-09", "mixed")
             mixed[1]["payload"]["content"].append({"type": "input_text", "text": "<skill>extra</skill>"})
             rows = turn("2026-05-01", "old") + compact + msgs + mixed
             source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            self.assertEqual([row.text for row in collect_rows(source)][2:],
+                             [pasted, "answer keep", "question mixed<skill>extra</skill>", "answer mixed"])
             out = [json.loads(s) for s in Path(run(args)["compacted_copy"]).read_text().splitlines()]
             self.assertEqual([r for r in out[4:] if r["type"] == "response_item"],
                              [msgs[1], msgs[3], mixed[1], mixed[2]])
@@ -177,6 +189,23 @@ class ChatCodexV3Test(unittest.TestCase):
             parse_weekly_summaries("## Week of May 1\n", 2026)
         with self.assertRaisesRegex(ValueError, "overlap"):
             parse_weekly_summaries("## Week of May 1-7\nfirst\n## Period of May 7-8\nsecond", 2026)
+
+    def test_compaction_is_not_a_protected_or_summarizable_exchange(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, summary, args = fixture(Path(directory))
+            marker = turn("2026-05-10", "compact")
+            marker[1:3] = [{"type": "event_msg", "payload": {"type": "context_compacted"}}]
+            with source.open("a") as f:
+                f.writelines(json.dumps(row) + "\n" for row in marker)
+            args.dry_run_only = True
+            for day, error in ((8, "protected turn"), (10, "No old-history")):
+                summary.write_text(f"## Week of May {day}, 2026\n\nOne decision.")
+                with self.assertRaisesRegex(SystemExit, error):
+                    run(args)
+            with source.open("a") as f:
+                f.writelines(json.dumps(row) + "\n" for day in (11, 12) for row in turn(f"2026-05-{day}", str(day)))
+            summary.write_text("## Period of May 8-11, 2026\n\nTwo exchanges.")
+            self.assertEqual(run(args)["changes"]["matched_old_turns"], 2)
 
     def test_rejects_noncontiguous_date_mapping(self):
         with tempfile.TemporaryDirectory() as directory:

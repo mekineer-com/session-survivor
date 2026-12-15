@@ -14,8 +14,8 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from artifact_publish import OUTPUTS, publish_candidate, validate_jsonl_bytes
-from chat_codex_session import (SESSION_ROOT, latest_session, message_text_parts,
-                                relative_output_path, rewind_context, split_session_objects)
+from chat_codex_session import (SESSION_ROOT, dialogue_rows, latest_session, message_text_parts,
+                                relative_output_path, split_session_objects)
 from codex_safety import codex_history_mode, core_format_warnings
 from lineage import describe_lineage
 
@@ -59,9 +59,7 @@ class WeekBlock:
             return f"{self.heading}\n\n{self.body.strip()}"
         return self.heading
 
-    def matches_another_year(self, day: date) -> bool:
-        if self.start <= day <= self.end:
-            return False
+    def includes_month_day(self, day: date) -> bool:
         start = self.start.month, self.start.day
         end = self.end.month, self.end.day
         value = day.month, day.day
@@ -392,30 +390,27 @@ def build_synthetic_week_turn(
     ]
 
 
-def dialogue(turn: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Replay speech, not the old checkpoint or its setup baseline."""
-    events = [row["payload"] for row in turn if row["type"] == "event_msg"]
-    visible = {e["message"] for e in events if e["type"] == "user_message"}
-    compact_only = (any(e["type"] == "context_compacted" for e in events)
-                    and not any(e["type"] in {"user_message", "agent_message"} for e in events))
-    kept = []
-    for row in turn:
-        payload = row["payload"]
-        if row["type"] == "session_meta" or (row["type"] == "event_msg" and payload["type"] in {
-            "task_started", "task_complete", "turn_aborted", "user_message", "agent_message", "context_compacted",
-        }):
-            kept.append(row)
-        elif is_user_assistant_message_row(row):
-            if payload["role"] == "user":
-                parts = list(message_text_parts(payload.get("content")))
-                # Preserve pasted wrappers, mixed messages and image-only prompts.
-                if parts and all(map(rewind_context, parts)) and "".join(parts) not in visible:
-                    continue
-                compact_only = False
-            kept.append(row)
-    if compact_only:
-        kept = [row for row in kept if row["type"] != "response_item"]
-    return kept
+def replacement_day(unit: OldUnit, weeks: list[WeekBlock]) -> date | None:
+    """Match an existing summary by coverage, not by its import timestamp."""
+    messages = [r for r in unit.rows if is_user_assistant_message_row(r)]
+    heading = summary_heading(messages[0])
+    if len(messages) != 1 or not heading:
+        raise SystemExit("Only standalone summaries can be replaced.")
+    text = "\n".join(message_text_parts(messages[0]["payload"]["content"]))
+    if sum(bool(SUMMARY_HEADER_RE.match(s)) for s in text.splitlines()) != 1:
+        raise SystemExit("Only standalone summaries can be replaced.")
+    start, end, _ = parse_week_range(heading, unit.start_day.year, None)
+    if "," not in heading:
+        prior = WeekBlock(heading, text, start, end)
+        if any(w.includes_month_day(start) or prior.includes_month_day(w.start) for w in weeks):
+            raise SystemExit(f"Ambiguous prior summary year: {heading}")
+        return None
+    for week in weeks:
+        if week.start <= end and start <= week.end:
+            if start < week.start or end > week.end:
+                raise SystemExit(f"New dates partially cover an existing summary: {heading}")
+            return start
+    return None
 
 
 def restore_settings(records: list[dict[str, Any]], header: list[dict[str, Any]]) -> None:
@@ -499,7 +494,6 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     header_rows, turns, withdrawn = split_session_objects(records, apply_rewinds=True)
     if not turns:
         raise SystemExit("Input session has no task_started turns.")
-    safe_tail_turns = min(args.safe_tail_turns, len(turns))
 
     all_turn_dts: list[datetime] = []
     for turn in turns:
@@ -516,38 +510,34 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if not weeks:
         raise SystemExit(f"No week blocks parsed from summary file: {summary_file}")
 
-    # A yearless heading can also refer to a turn in the protected tail.
-    header_rows = dialogue(header_rows)
+    header_rows = dialogue_rows(header_rows)
     restore_settings(records, header_rows)
-    units = make_old_units(header_rows, [dialogue(turn) for turn in turns], all_turn_dts)
-    old_units = units[:-safe_tail_turns]
-    days = {i: unit.start_day for i, unit in enumerate(units) if unit.matchable and unit.start_day is not None}
+    units = make_old_units(header_rows, [dialogue_rows(turn) for turn in turns], all_turn_dts)
+    # A trailing /compact or interrupted empty turn must not consume a protected slot.
+    exchanges = [i for i, unit in enumerate(units) if any(map(is_user_assistant_message_row, unit.rows))]
+    safe_tail_turns = min(args.safe_tail_turns, len(exchanges))
+    split = exchanges[-safe_tail_turns] if exchanges else 0
+    old_units = units[:split]
+    days = {}
     replaced = 0
-    if args.replace_summaries:
-        # Prior blocks may carry the import date rather than the dates they describe.
-        for pos, unit in enumerate(units):
-            if unit.matchable:
-                continue
-            headings = [h for row in unit.rows if (h := summary_heading(row))]
-            if not headings:
-                continue
-            if "," not in headings[0] or sum(map(is_user_assistant_message_row, unit.rows)) != 1:
-                raise SystemExit("Replacing a summary requires a standalone block with an explicit year.")
-            start, end, _ = parse_week_range(headings[0], anchor_year, None)
-            for week in weeks:
-                if week.start <= end and start <= week.end:
-                    if start < week.start or end > week.end:
-                        raise SystemExit(f"New dates partially cover an existing summary: {headings[0]}")
-                    unit.matchable = True
-                    days[pos] = start
-                    replaced += 1
-                    break
+    if args.replace_summaries and any("," not in week.heading for week in weeks):
+        raise SystemExit("Replacement summaries require explicit years.")
+    for pos in exchanges:
+        unit = units[pos]
+        if unit.matchable:
+            days[pos] = unit.start_day
+        elif args.replace_summaries:
+            day = replacement_day(unit, weeks)
+            if day is not None:
+                unit.matchable = True
+                days[pos] = day
+                replaced += 1
 
     week_matches: list[dict[str, Any]] = []
     matched_positions: set[int] = set()
     week_by_start_position: dict[int, tuple[WeekBlock, int, int]] = {}
     for week in weeks:
-        week_positions = sorted(pos for pos, day in days.items() if week.start <= day <= week.end)
+        week_positions = [pos for pos, day in days.items() if week.start <= day <= week.end]
         if not week_positions:
             week_matches.append(
                 {
@@ -564,14 +554,15 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             continue
         first_pos = min(week_positions)
         last_pos = max(week_positions)
-        if "," not in week.heading and any(week.matches_another_year(day) for day in days.values()):
+        if "," not in week.heading and any(week.includes_month_day(day) and not week.start <= day <= week.end
+                                            for day in days.values()):
             raise SystemExit(f"Ambiguous summary dates; specify the year: {week.heading}")
         if last_pos >= len(old_units):
             raise SystemExit(f"Summary overlaps a protected turn: {week.heading}. End the summary earlier.")
         covered_positions = []
         for pos in range(first_pos, last_pos + 1):
             unit = old_units[pos]
-            if unit.matchable:
+            if pos in days:
                 covered_positions.append(pos)
             elif any(summary_heading(row) for row in unit.rows):
                 raise SystemExit(f"Summary range crosses an existing authored summary: {week.heading}")
@@ -615,7 +606,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         inserted_week_summaries += 1
         i = last_pos + 1
 
-    tail_rows = [row for unit in units[-safe_tail_turns:] for row in unit.rows]
+    tail_rows = [row for unit in units[split:] for row in unit.rows]
     out_rows = [*rebuilt_old_rows, *tail_rows]
     if not out_rows:
         raise SystemExit("Refusing to write empty output.")

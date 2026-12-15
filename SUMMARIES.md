@@ -52,6 +52,7 @@ corrections against the original, especially exchanges where the final
 answer alone doesn't explain why something changed.
 
 - **Codex:** Each block must match a continuous range of older turns.
+  A compaction without dialogue does not count toward the protected turns.
   If you rewind, export again and revise the affected blocks before importing.
 - **Grok:** Cover consecutive prompts starting with the oldest unsummarized
   prompt. Leave the most recent turn outside the date ranges. After v3,
@@ -63,8 +64,9 @@ To consolidate Codex weeks into a dossier, keep the dated weeks as evidence.
 Write a current account by topic, including decisions, reasons and corrections.
 Keep citations and a timeline in your archive. Import the concise version
 under one dated `## Period of` heading with `--replace-summaries`. The importer
-uses each prior block's heading, not its import time. Give prior blocks
-explicit years and cover each replaced block in full.
+uses each prior block's heading, not its import time. Specify years on both
+the old and new blocks and cover each replaced block in full. For a range
+like `Dec 28-Jan 3, 2026`, the year describes December, not January.
 
 ## Build a candidate
 

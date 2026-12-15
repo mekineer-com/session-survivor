@@ -77,7 +77,7 @@ class Handler(BaseHTTPRequestHandler):
             checkpoint = {'type': 'compaction', 'id': f'cmp_{number}', 'encrypted_content': f'opaque_{number}'}
             events[1:4] = [{'type': 'response.output_item.done', 'output_index': 0, 'item': checkpoint}]
             events[-1]['response']['output'] = [checkpoint]
-        elif last_user == 'PROBE_TOOL' and request['input'][-1]['type'] != 'function_call_output':
+        elif last_user in ('PROBE_TOOL', 'PROBE_TOOL_COLD') and request['input'][-1]['type'] != 'function_call_output':
             call = {'type': 'function_call', 'name': 'exec_command', 'id': f'fc_{number}',
                     'call_id': f'call_{number}', 'arguments': json.dumps({'cmd': 'printf NATIVE_42', 'login': False})}
             events[1:4] = [
@@ -400,7 +400,7 @@ def check_v3_reconstruction():
         sent = requests[before]['input']
         if text is None:
             assert sent[-1]['type'] == 'compaction_trigger'
-        if text == 'PROBE_TOOL':
+        if text in ('PROBE_TOOL', 'PROBE_TOOL_COLD'):
             assert len(requests) == before + 2 and 'NATIVE_42' in requests[-1]['input'][-1]['output']
         return sent
 
@@ -431,16 +431,17 @@ def check_v3_reconstruction():
     dialogue = [('user', '[Codex]\n\n' + week) for week in weeks] + [
         ('user', 'V3_BEFORE'), ('assistant', 'ANSWER_V3_BEFORE'),
         ('user', 'V3_AFTER'), ('assistant', 'ANSWER_V3_AFTER')]
+    with_tool = dialogue + [('user', 'PROBE_TOOL')]
+    completed = with_tool + [('assistant', 'LOCAL_REPLY: PROBE_ONE PROBE_TWO PROBE_THREE')]
 
     def check_input(items, expected, checkpoints):
         messages = [(item['role'], part['text']) for item in items if item.get('role') in ('user', 'assistant')
                     for part in item['content'] if not part['text'].startswith(('# AGENTS.md', '<environment_context>'))]
-        history = messages[:messages.index(('user', 'PROBE_TOOL'))]
-        assert history == expected, ('v3 model dialogue', history)
+        assert messages == expected, ('v3 model dialogue', messages)
         assert [i['encrypted_content'] for i in items if i['type'] == 'compaction'] == checkpoints
         wire = json.dumps(items)
         assert 'V3_OLD_WORKSPACE' not in wire
-        for marker in ('V3_WORKSPACE', 'V3_DEVELOPER'):
+        for marker in ('V3_WORKSPACE', 'V3_DEVELOPER', '<environment_context>'):
             assert wire.count(marker) == 1, (marker, wire.count(marker))
         tools, = [item['tools'] for item in items if item['type'] == 'additional_tools']
         assert any(tool['name'] == 'spawn_agent' for group in tools for tool in group.get('tools', []))
@@ -456,14 +457,14 @@ def check_v3_reconstruction():
             view = client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})
             visible = [('user', value[0]['text']) if kind == 'userMessage' else ('assistant', value)
                        for kind, value, _ in chat(view) if kind != 'contextCompaction']
-            assert visible[:len(dialogue)] == dialogue, ('v3 display', visible)
-            sent = turn(client, 'PROBE_TOOL')
+            assert visible == (completed if checkpoints else dialogue), ('v3 display', visible)
             if checkpoints:
                 # The small fixture's user text carries over; assistant replies no longer do.
-                check_input(sent, [pair for pair in dialogue if pair[0] == 'user'], checkpoints)
+                carried = [pair for pair in with_tool if pair[0] == 'user']
+                check_input(turn(client, 'PROBE_TOOL_COLD'), carried + [('user', 'PROBE_TOOL_COLD')], checkpoints)
                 return
-            check_input(sent, dialogue, [])
-            check_input(turn(client), dialogue, [])
+            check_input(turn(client, 'PROBE_TOOL'), with_tool, [])
+            check_input(turn(client), completed, [])
             return path, f'opaque_{len(requests)}'
         finally:
             client.close()

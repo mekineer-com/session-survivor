@@ -9,8 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from artifact_publish import OUTPUTS
-from chat_codex_session import (SESSION_ROOT, latest_session, message_text_parts, relative_output_path,
-                                rewind_context, split_session_objects)
+from chat_codex_session import (SESSION_ROOT, dialogue_rows, latest_session, message_text_parts,
+                                relative_output_path, split_session_objects)
 from codex_safety import display_index_id
 
 DEFAULT_OUTPUT_ROOT = OUTPUTS / "codex-summary-source"
@@ -132,39 +132,16 @@ def collect_rows(source: pathlib.Path) -> list[ChatRow]:
                 display_index_id(source)
     for turn_id, turn in enumerate([header, *turns]):
         turn_start = parse_ts(turn[0].get("timestamp")) if turn_id else None
-        # A pasted wrapper is real dialogue when Codex displayed it as a prompt.
-        visible = set()
-        compacted = False
-        for obj in turn:
-            event = obj["payload"]
-            item = event.get("item", {})
-            if event.get("type") == "user_message":
-                visible.add(event["message"])
-            elif event.get("type") == "item_completed" and item.get("type") == "UserMessage":
-                visible.add("".join(message_text_parts(item.get("content"))))
-            elif event.get("type") == "context_compacted" or item.get("type") == "ContextCompaction":
-                compacted = True
-        if compacted and not visible and not any(
-            obj["payload"].get("role") == "user" and not rewind_context(obj["payload"].get("content"))
-            for obj in turn
-        ):
-            continue
-        for obj in turn:
-            if obj.get("type") != "response_item":
+        for obj in dialogue_rows(turn):
+            if obj["type"] != "response_item":
                 continue
-            payload = obj.get("payload")
-            if not isinstance(payload, dict):
-                continue
-            if payload.get("type") != "message":
-                continue
-            role = str(payload.get("role") or "").strip()
-            if role not in {"user", "assistant"}:
-                continue
+            payload = obj["payload"]
+            role = payload["role"]
             ts = parse_ts(str(obj.get("timestamp") or ""))
             if ts is None:
                 continue
             text = "".join(message_text_parts(payload.get("content")))
-            if not text.strip() or (role == "user" and text not in visible and rewind_context(payload.get("content"))):
+            if not text.strip():
                 continue
             phase = str(payload.get("phase") or "")
             rows.append(
