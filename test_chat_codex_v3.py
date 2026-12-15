@@ -281,8 +281,9 @@ class ChatCodexV3Test(unittest.TestCase):
                                   "<environment_context>ordered</environment_context>"])
 
     def test_rejects_empty_and_overlapping_summaries(self):
-        with self.assertRaisesRegex(ValueError, "heading"):
-            parse_weekly_summaries("## Week of May 1\nfirst\n##Week of May 8\nsecond", 2026)
+        for heading in ("##Week of May 8", "## Week of", "## Period of May 8-Xyz 10"):
+            with self.subTest(heading=heading), self.assertRaisesRegex(ValueError, "heading"):
+                parse_weekly_summaries(f"## Week of May 1\nfirst\n{heading}\nsecond", 2026)
         with self.assertRaisesRegex(ValueError, "non-empty body"):
             parse_weekly_summaries("## Week of May 1\n", 2026)
         with self.assertRaisesRegex(ValueError, "overlap"):

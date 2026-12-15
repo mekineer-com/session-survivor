@@ -227,8 +227,8 @@ def parse_week_range(raw: str, current_year: int, previous_start: date | None) -
     if not m:
         raise ValueError(f"Unsupported week heading format: {raw!r}")
     m1_name, d1_raw, m2_name, d2_raw, year_raw = m.groups()
-    if m1_name not in MONTHS:
-        raise ValueError(f"Unknown month in week heading: {m1_name!r}")
+    if m1_name not in MONTHS or (m2_name and m2_name not in MONTHS):
+        raise ValueError(f"Unknown month in week heading: {raw!r}")
     month1 = MONTHS[m1_name]
     day1 = int(d1_raw)
     month2 = MONTHS[m2_name] if m2_name else month1
@@ -255,9 +255,9 @@ def parse_weekly_summaries(summary_text: str, anchor_year: int) -> list[WeekBloc
     current_lines: list[str] = []
 
     for line in lines:
-        if line.startswith(("##Week of ", "##Period of ")):
-            raise ValueError(f"Missing space after ## in summary heading: {line}")
         m = SUMMARY_HEADER_RE.match(line)
+        if not m and re.match(r"^##\s*(?:Week|Period) of\b", line):
+            raise ValueError(f"Invalid summary heading: {line!r}. Expected e.g. '## Week of May 1, 2026'.")
         if m:
             if current_heading is not None:
                 blocks.append((current_heading, current_lines))
