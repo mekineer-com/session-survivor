@@ -7,6 +7,7 @@ import json
 import pathlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from itertools import groupby
 
 from artifact_publish import OUTPUTS
 from chat_codex_session import (SESSION_ROOT, dialogue_rows, latest_session, message_text_parts,
@@ -25,41 +26,6 @@ class ChatRow:
     phase: str
     text: str
     turn_start: datetime | None = None
-
-
-PROGRESS_ONLY_PATTERNS = (
-    "i'll do",
-    "i’ll do",
-    "i'll load",
-    "i’ll load",
-    "i'm fixing",
-    "i’m fixing",
-    "i'm compacting",
-    "i’m compacting",
-    "i'll check",
-    "i’ll check",
-    "i'm checking",
-    "i’m checking",
-    "i'm now",
-    "i’m now",
-    "next i’ll",
-    "next i'll",
-    "i'll now",
-    "i’ll now",
-)
-
-FINALISH_MARKERS = (
-    "done",
-    "completed",
-    "fixed",
-    "applied",
-    "committed",
-    "pushed",
-    "verified",
-    "validation passed",
-    "here are",
-    "result",
-)
 
 
 def parse_args() -> argparse.Namespace:
@@ -85,7 +51,7 @@ def parse_args() -> argparse.Namespace:
         choices=("collapsed", "raw"),
         default="collapsed",
         help=(
-            "Export mode: 'collapsed' keeps logical user->final-assistant exchanges "
+            "Export mode: 'collapsed' prefers the marked final answer in each exchange "
             "(default), 'raw' keeps every user/assistant message row."
         ),
     )
@@ -95,7 +61,7 @@ def parse_args() -> argparse.Namespace:
         default="phase_then_heuristic",
         help=(
             "When mode=collapsed: 'phase_only' keeps only assistant rows with phase=final_answer; "
-            "'phase_then_heuristic' falls back to chatter filtering when no final_answer exists."
+            "'phase_then_heuristic' keeps all replies when no final_answer exists."
         ),
     )
     return parser.parse_args()
@@ -120,7 +86,8 @@ def collect_rows(source: pathlib.Path) -> list[ChatRow]:
         # Resolve undos before dating exchanges, without retaining tool outputs.
         records = (obj for obj in map(json.loads, handle) if obj.get("type") == "session_meta"
                    or obj.get("payload", {}).get("type") in {
-                       "task_started", "thread_rolled_back", "user_message", "item_completed", "message", "context_compacted"
+                       "task_started", "thread_rolled_back", "user_message", "agent_message",
+                       "item_completed", "message", "context_compacted",
                    })
         header, turns, _ = split_session_objects(records, apply_rewinds=True)
     for obj in header:
@@ -155,7 +122,6 @@ def collect_rows(source: pathlib.Path) -> list[ChatRow]:
                     turn_start=turn_start,
                 )
             )
-    rows.sort(key=lambda r: r.ts)
     assign_exchange_ids(rows)
     return rows
 
@@ -171,89 +137,30 @@ def assign_exchange_ids(rows: list[ChatRow]) -> None:
 
 
 def collapse_rows(rows: list[ChatRow], assistant_selection: str) -> tuple[list[ChatRow], dict[str, int]]:
-    by_exchange: dict[int, list[ChatRow]] = {}
-    for row in rows:
-        by_exchange.setdefault(row.exchange_id, []).append(row)
-
     collapsed: list[ChatRow] = []
     assistant_rows_dropped = 0
-    progress_only_rows_dropped = 0
     exchanges_without_final_answer = 0
     phase_only_assistant_rows_dropped = 0
 
-    for exchange_id in sorted(by_exchange.keys()):
-        items = by_exchange[exchange_id]
-        items.sort(key=lambda r: r.ts)
-        users = [r for r in items if r.role == "user"]
+    for _, exchange in groupby(rows, key=lambda row: row.exchange_id):
+        items = list(exchange)
         assistants = [r for r in items if r.role == "assistant"]
-        turn_id = max((r.turn_id for r in items), default=0)
-        turn_start = next((r.turn_start for r in items if r.turn_start is not None), None)
+        final = next((row for row in reversed(assistants) if row.phase == "final_answer"), None)
+        if final is not None:
+            assistant_rows_dropped += len(assistants) - 1
+        elif assistants:
+            exchanges_without_final_answer += 1
+            if assistant_selection != "phase_only":
+                collapsed.extend(items)
+                continue
+            phase_only_assistant_rows_dropped += len(assistants)
+        collapsed.extend(row for row in items if row.role == "user" or row is final)
 
-        if users:
-            user_text = "\n\n".join(r.text for r in users)
-            if user_text:
-                collapsed.append(
-                    ChatRow(
-                        ts=users[0].ts,
-                        role="user",
-                        turn_id=turn_id,
-                        exchange_id=exchange_id,
-                        phase="",
-                        text=user_text,
-                        turn_start=turn_start,
-                    )
-                )
-
-        if assistants:
-            finals = [a for a in assistants if a.phase == "final_answer"]
-            if finals:
-                final_assistant = finals[-1]
-                assistant_rows_dropped += max(0, len(assistants) - 1)
-            else:
-                exchanges_without_final_answer += 1
-                if assistant_selection == "phase_only":
-                    phase_only_assistant_rows_dropped += len(assistants)
-                    continue
-                substantive = [a for a in assistants if not is_progress_only_assistant(a.text)]
-                if substantive:
-                    final_assistant = substantive[-1]
-                    assistant_rows_dropped += max(0, len(assistants) - 1)
-                else:
-                    # If user asked something and all assistant rows are progress chatter,
-                    # drop assistant rows for cleaner summarizer input.
-                    if users:
-                        progress_only_rows_dropped += len(assistants)
-                        continue
-                    final_assistant = assistants[-1]
-                    progress_only_rows_dropped += max(0, len(assistants) - 1)
-            collapsed.append(
-                ChatRow(
-                    ts=final_assistant.ts,
-                    role="assistant",
-                    turn_id=turn_id,
-                    exchange_id=exchange_id,
-                    phase=final_assistant.phase,
-                    text=final_assistant.text,
-                    turn_start=turn_start,
-                )
-            )
-
-    collapsed.sort(key=lambda r: r.ts)
     return collapsed, {
         "assistant_rows_dropped": assistant_rows_dropped,
-        "progress_only_rows_dropped": progress_only_rows_dropped,
         "exchanges_without_final_answer": exchanges_without_final_answer,
         "phase_only_assistant_rows_dropped": phase_only_assistant_rows_dropped,
     }
-
-
-def is_progress_only_assistant(text: str) -> bool:
-    low = text.strip().lower()
-    if not low:
-        return True
-    if any(marker in low for marker in FINALISH_MARKERS):
-        return False
-    return any(p in low for p in PROGRESS_ONLY_PATTERNS)
 
 
 def write_exports(
@@ -267,12 +174,6 @@ def write_exports(
         raise SystemExit("No user/assistant rows found in source session.")
 
     export_rows = rows
-    mode_stats = {
-        "assistant_rows_dropped": 0,
-        "progress_only_rows_dropped": 0,
-        "exchanges_without_final_answer": 0,
-        "phase_only_assistant_rows_dropped": 0,
-    }
     if mode == "collapsed":
         export_rows, mode_stats = collapse_rows(rows, assistant_selection)
 
@@ -289,13 +190,11 @@ def write_exports(
             start = row.turn_start or row.ts
             group_starts[row.turn_id] = min(group_starts.get(row.turn_id, start), start)
 
-    by_day: dict[str, list[ChatRow]] = {}
-    for row in export_rows:
+    def export_day(row: ChatRow) -> str:
         start = group_starts[row.turn_id] if row.turn_id > 0 else row.ts
-        key = start.date().isoformat()
-        by_day.setdefault(key, []).append(row)
+        return start.date().isoformat()
 
-    day_keys = sorted(by_day.keys())
+    day_groups = [(day, list(group)) for day, group in groupby(export_rows, key=export_day)]
     index_lines: list[str] = []
     index_lines.append("# Codex Summary Source Index")
     index_lines.append("")
@@ -303,28 +202,30 @@ def write_exports(
     index_lines.append(f"- Export root: `{dest_dir}`")
     index_lines.append(f"- Mode: `{mode}`")
     index_lines.append(f"- Assistant selection: `{assistant_selection}`")
-    index_lines.append(f"- Total days: `{len(day_keys)}`")
+    index_lines.append(f"- Total days: `{len({day for day, _ in day_groups})}`")
     index_lines.append(f"- Total messages: `{len(export_rows)}`")
     if mode == "collapsed":
         index_lines.append(f"- Assistant intermediate rows dropped: `{mode_stats['assistant_rows_dropped']}`")
-        index_lines.append(f"- Progress-only assistant rows dropped: `{mode_stats['progress_only_rows_dropped']}`")
         index_lines.append(f"- Exchanges without final_answer marker: `{mode_stats['exchanges_without_final_answer']}`")
         if assistant_selection == "phase_only":
             index_lines.append(
                 f"- phase_only assistant rows dropped: `{mode_stats['phase_only_assistant_rows_dropped']}`"
             )
     index_lines.append("- Day policy: keep each native turn together under its start day (UTC).")
+    index_lines.append("- Files follow rollout order. A day that recurs later gets another file.")
     index_lines.append("- Turn labels count turns in file order. Pre-turn messages use their exchange number.")
     index_lines.append("")
     index_lines.append("## Read Order")
     index_lines.append("")
 
-    for day in day_keys:
-        items = by_day[day]
-        first_ts = items[0].ts.isoformat()
-        last_ts = items[-1].ts.isoformat()
+    day_parts: dict[str, int] = {}
+    for day, items in day_groups:
+        first_ts = min(row.ts for row in items).isoformat()
+        last_ts = max(row.ts for row in items).isoformat()
         char_count = sum(len(i.text) for i in items)
-        file_name = f"{day}.md"
+        part = day_parts.get(day, 0) + 1
+        day_parts[day] = part
+        file_name = f"{day}.md" if part == 1 else f"{day}-part-{part}.md"
         file_path = dest_dir / file_name
 
         with file_path.open("w", encoding="utf-8") as out:

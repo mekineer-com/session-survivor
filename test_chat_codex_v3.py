@@ -41,6 +41,43 @@ class ChatCodexV3Test(unittest.TestCase):
         weeks = parse_weekly_summaries("## Week of Dec 28-Jan 3\n\nA\n## Week of Feb 28-29\n\nB", 2027)
         self.assertEqual(weeks[-1].end.isoformat(), "2028-02-29")
 
+    def test_settings_and_size_follow_the_thread_not_the_imported_week(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, summary, args = fixture(Path(directory))
+            rows = [json.loads(line) for line in source.read_text().splitlines()]
+            rows[0]["payload"]["model_context_window"] = 100
+            rows[4]["payload"]["model_context_window"] = 9000
+            rows.insert(0, {"type": "session_meta", "payload": {"id": "mine", "dynamic_tools": [{"name": "stale"}]}})
+            rows.insert(-1, {"type": "compacted", "payload": {"resume_metadata": {
+                "dynamic_tools": {"thread_id": "mine", "tools": []}}}})
+            rows.insert(-1, {"type": "turn_context", "payload": {"model": "source"}})
+            snapshots = [{"type": "event_msg", "payload": {"type": "thread_settings_applied",
+                          "thread_id": owner, "thread_settings": {"model": name}}}
+                         for owner, name in (("mine", "old"), ("mine", "new"), ("other", "foreign"))]
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows + snapshots[-1:]))
+            with self.assertRaisesRegex(SystemExit, "settings"):
+                run(args)
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows + snapshots))
+            result = run(args)
+            out = [json.loads(line) for line in Path(result["compacted_copy"]).read_text().splitlines()]
+            self.assertEqual([r for r in out if r in snapshots], snapshots[1:2])
+            self.assertEqual(out[0]["payload"]["dynamic_tools"], [])
+            self.assertEqual(result["model_context_window"], 9000)
+            text = "[Codex]\n\n" + summary.read_text().strip() + "question 1answer 1"
+            self.assertEqual(result["estimated_dialogue_tokens"], (len(text) + 3) // 4)
+
+    def test_bom_and_trailing_helper_do_not_hide_the_first_block_or_last_prompt(self):
+        self.assertEqual(len(parse_weekly_summaries("\ufeff## Week of May 1\nA\n## Week of May 8\nB", 2026)), 2)
+        with tempfile.TemporaryDirectory() as directory:
+            source, summary, args = fixture(Path(directory))
+            helper = turn("2026-05-10", "helper")
+            helper[1]["payload"]["content"][0]["text"] = "<subagent_notification>done</subagent_notification>"
+            with source.open("a") as f:
+                f.writelines(json.dumps(r) + "\n" for r in helper)
+            summary.write_text("## Period of May 1-8, 2026\nAll")
+            with self.assertRaisesRegex(SystemExit, "protected turn"):
+                run(args)
+
     def test_repeated_date_needs_explicit_year(self):
         with tempfile.TemporaryDirectory() as directory:
             days = ("2026-05-01", "2027-05-01", "2027-05-08")
@@ -120,6 +157,7 @@ class ChatCodexV3Test(unittest.TestCase):
             rows.insert(0, {"type": "session_meta", "payload": {"id": "fictional"}})
             marker = {"type": "event_msg", "payload": {"type": "context_compacted"}}
             rows[-2:-2] = [
+                dict(turn("2026-05-08", "internal")[2], metadata={"compaction_output": True}),
                 anchor, marker, {"type": "world_state", "payload": {"full": True}},
                 {"type": "turn_context", "payload": {"multi_agent_version": "v2"}},
                 {"type": "response_item", "payload": {"type": "function_call_output", "output": "old"}},
@@ -144,6 +182,8 @@ class ChatCodexV3Test(unittest.TestCase):
             week = parse_weekly_summaries("## Week of Apr 1-7, 2026\n\nPrior week.", 2026)[0]
             units = make_old_units([], [rows[:4]], [datetime(2026, 5, 1, tzinfo=timezone.utc)])
             old = build_synthetic_week_turn(week, units, source, 0, "Scout")
+            for row in old:
+                row["timestamp"] = "2026-06-01T00:00:00Z"
             source.write_text("".join(json.dumps(row) + "\n" for row in old + rows))
             args.replace_summaries = True
             summary.write_text("## Period of Apr 1-May 1\n\nDossier.")
@@ -163,6 +203,29 @@ class ChatCodexV3Test(unittest.TestCase):
             self.assertEqual([row.text for row in collect_rows(Path(result["compacted_copy"]))],
                              ["[Codex]\n\n" + summary.read_text(), "question 1", "answer 1"])
             self.assertIn("Prior week.", Path(result["original_copy"]).read_text())
+            rebuilt = [json.loads(line) for line in Path(result["compacted_copy"]).read_text().splitlines()]
+            self.assertLessEqual(rebuilt[0]["timestamp"], rebuilt[3]["timestamp"])
+
+    def test_summary_coverage_and_provenance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, summary, args = fixture(Path(directory))
+            week = parse_weekly_summaries("## Week of May 8, 2026\n\nEarlier.", 2026)[0]
+            units = make_old_units([], [turn("2026-05-08", "old")], [datetime(2026, 5, 8, tzinfo=timezone.utc)])
+            old = build_synthetic_week_turn(week, units, source, 0, "Scout")
+            rows = turn("2026-05-01", "first") + old
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            summary.write_text("## Period of May 1-8, 2026\n\nDossier.")
+            args.dry_run_only = True
+            with self.assertRaisesRegex(SystemExit, "overlaps"):
+                run(args)
+            old[-1]["payload"] = {"type": "turn_aborted"}
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows + turn("2026-05-10", "keep")))
+            args.replace_summaries = True
+            with self.assertRaisesRegex(SystemExit, "authored"):
+                run(args)
+            args.dry_run_only = False
+            source.write_text("".join(json.dumps(row) + "\n" for row in old[1:3] + turn("2026-05-10", "keep")))
+            self.assertNotIn("Earlier.", Path(run(args)["compacted_copy"]).read_text())
 
     def test_hidden_setup_and_compactor_output_are_not_recent_dialogue(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -315,6 +378,36 @@ class ChatCodexV3Test(unittest.TestCase):
             self.assertTrue(Path(report["compacted_copy"]).exists())
             self.assertTrue(Path(report["manifest_path"]).exists())
             self.assertTrue(Path(report["report_path"]).exists())
+
+    def test_export_preserves_corrections_and_assistant_only_replies_in_source_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "session.jsonl"
+            first = turn("2026-05-08", "first")
+            first[2]["timestamp"] = first[0]["timestamp"]
+            correction = turn("2026-05-02", "correction")
+            correction[2]["payload"].pop("phase")
+            text = "The correction is BELL. I'll check the schedule tomorrow."
+            correction[2]["payload"]["content"][0]["text"] = text
+            reply = turn("2026-05-08", "helper")
+            reply[1]["payload"]["content"][0]["text"] = "<subagent_notification>done</subagent_notification>"
+            for event in ({"type": "context_compacted"}, {"type": "agent_message", "message": "answer helper"}):
+                reply.insert(-1, {"type": "event_msg", "payload": event})
+            rows = first + correction + reply
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            collected = collect_rows(source)
+            for mode in ("raw", "collapsed"):
+                with self.subTest(mode=mode):
+                    output, count = write_exports(collected, source, root / mode, mode, "phase_then_heuristic")
+                    self.assertEqual(count, 5)
+                    index = (output / "INDEX.md").read_text().split("## Read Order\n", 1)[1]
+                    files = [line.split("](", 1)[1].split(")", 1)[0] for line in index.splitlines() if "](" in line]
+                    self.assertEqual(len(files), 3)
+                    pages = [(output / name).read_text() for name in files]
+                    self.assertLess(pages[0].index("question first"), pages[0].index("answer first"))
+                    self.assertIn(text, pages[1])
+                    self.assertLess(pages[1].index("question correction"), pages[1].index(text))
+                    self.assertIn("answer helper", pages[2])
 
 
 if __name__ == "__main__":

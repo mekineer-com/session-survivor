@@ -9,6 +9,8 @@ import sqlite3
 import subprocess
 from uuid import UUID
 
+V3_PROFILE = "codex-chat-v3-weekly-summary"
+
 
 def recovery_bytes(manifest: dict) -> bytes:
     """Restore the exact original prefix, retaining only proven append-only work."""
@@ -33,7 +35,11 @@ def recovery_bytes(manifest: dict) -> bytes:
         last = original.rfind(b"\n", 0, -1) + 1
         ordinal = json.loads(original[last:])["ordinal"]
     suffix = live[len(candidate):]
-    for line in suffix.splitlines():
+    # A v3 resume emits a fresh setup before the first turn context. The
+    # original already has its own. Keep every byte after that prefix.
+    setup = manifest.get("profile") == V3_PROFILE
+    kept = []
+    for line in suffix.splitlines(keepends=True):
         row = json.loads(line)
         if row["type"] in ("session_meta", "compacted") or (
             row["type"] == "event_msg" and row["payload"].get("type") == "thread_rolled_back"
@@ -43,7 +49,21 @@ def recovery_bytes(manifest: dict) -> bytes:
             if type(row.get("ordinal")) is not int or row["ordinal"] <= ordinal:
                 raise SystemExit("Appended records overlap the original; stop recovery.")
             ordinal = row["ordinal"]
-    return original + suffix
+        if setup:
+            if row["type"] in {"world_state", "turn_context"}:
+                setup = False
+            elif row["type"] == "response_item":
+                payload = row["payload"]
+                if payload.get("role") == "developer":
+                    continue
+                origin = payload.get("internal_chat_message_metadata_passthrough") or {}
+                kinds = origin.get("content_item_kinds") or []
+                if (payload.get("role") == "user" and kinds
+                        and set(kinds) <= {"agents_md.instructions", "environments.environment_context"}):
+                    continue
+                setup = False
+        kept.append(line)
+    return original + b"".join(kept)
 
 
 def _rollout_header(path: Path) -> dict:

@@ -16,13 +16,12 @@ from typing import Any
 from artifact_publish import OUTPUTS, publish_candidate, validate_jsonl_bytes
 from chat_codex_session import (SESSION_ROOT, dialogue_rows, latest_session, message_text_parts,
                                 relative_output_path, split_session_objects)
-from codex_safety import codex_history_mode, core_format_warnings
+from codex_safety import V3_PROFILE, codex_history_mode, core_format_warnings
 from lineage import describe_lineage
 
 
 DEFAULT_OUTPUT_ROOT = OUTPUTS / "codex-chat-v3-weekly"
 DEFAULT_SAFE_TAIL_TURNS = 1
-PROFILE = "codex-chat-v3-weekly-summary"
 MONTHS = {
     "Jan": 1,
     "Feb": 2,
@@ -55,9 +54,7 @@ class WeekBlock:
         return f"{self.start.isoformat()}..{self.end.isoformat()}"
 
     def as_markdown(self) -> str:
-        if self.body.strip():
-            return f"{self.heading}\n\n{self.body.strip()}"
-        return self.heading
+        return f"{self.heading}\n\n{self.body}"
 
     def includes_month_day(self, day: date) -> bool:
         start = self.start.month, self.start.day
@@ -74,8 +71,6 @@ class OldUnit:
     matchable: bool
     start_dt: datetime | None
     end_dt: datetime | None
-    model_context_window: int | None
-    collaboration_mode_kind: str | None
 
     @property
     def start_day(self) -> date | None:
@@ -156,34 +151,14 @@ def dt_to_iso_z(dt: datetime) -> str:
 
 
 def extract_turn_info(turn: list[dict[str, Any]], fallback_dt: datetime) -> OldUnit:
-    dts: list[datetime] = []
-    model_context_window: int | None = None
-    collaboration_mode_kind: str | None = None
-    for row in turn:
-        dt = parse_iso_timestamp(row.get("timestamp"))
-        if dt is not None:
-            dts.append(dt)
-        if row.get("type") == "event_msg" and row.get("payload", {}).get("type") == "task_started":
-            payload = row.get("payload", {})
-            mcw = payload.get("model_context_window")
-            if isinstance(mcw, int):
-                model_context_window = mcw
-            cmk = payload.get("collaboration_mode_kind")
-            if isinstance(cmk, str) and cmk:
-                collaboration_mode_kind = cmk
-    if dts:
-        start_dt = min(dts)
-        end_dt = max(dts)
-    else:
-        start_dt = fallback_dt
-        end_dt = fallback_dt
+    dts = [dt for row in turn if (dt := parse_iso_timestamp(row.get("timestamp")))]
+    start_dt = dts[0] if dts else fallback_dt
+    end_dt = max(dts, default=start_dt)
     return OldUnit(
         rows=turn,
         matchable=not any(summary_heading(row) for row in turn),
         start_dt=start_dt,
         end_dt=end_dt,
-        model_context_window=model_context_window,
-        collaboration_mode_kind=collaboration_mode_kind,
     )
 
 
@@ -218,6 +193,12 @@ def make_old_units(
     fallback_dt = min(all_turn_dts)
 
     for row in header_rows:
+        # Early imports could have a separate display row before the first turn.
+        if (units and row["type"] == "event_msg" and row["payload"].get("type") == "user_message"
+                and summary_heading(units[-1].rows[0])
+                and row["payload"]["message"] == "".join(message_text_parts(units[-1].rows[0]["payload"]["content"]))):
+            units[-1].rows.append(row)
+            continue
         if is_user_assistant_message_row(row):
             dt = parse_iso_timestamp(row.get("timestamp")) or fallback_dt
             units.append(
@@ -226,8 +207,6 @@ def make_old_units(
                     matchable=not summary_heading(row),
                     start_dt=dt,
                     end_dt=dt,
-                    model_context_window=None,
-                    collaboration_mode_kind=None,
                 )
             )
             fallback_dt = dt
@@ -239,8 +218,6 @@ def make_old_units(
                 matchable=False,
                 start_dt=static_dt,
                 end_dt=static_dt,
-                model_context_window=None,
-                collaboration_mode_kind=None,
             )
         )
 
@@ -278,7 +255,7 @@ def parse_week_range(raw: str, current_year: int, previous_start: date | None) -
 
 
 def parse_weekly_summaries(summary_text: str, anchor_year: int) -> list[WeekBlock]:
-    lines = summary_text.splitlines()
+    lines = summary_text.removeprefix("\ufeff").splitlines()
     blocks: list[tuple[str, list[str]]] = []
     current_heading: str | None = None
     current_lines: list[str] = []
@@ -340,7 +317,6 @@ def build_synthetic_week_turn(
             f"{source.resolve()}::{week.key}::{sequence}",
         )
     )
-    model_context_window = first.model_context_window if first.model_context_window is not None else 258400
     started_at = int(start_dt.timestamp())
     completed_at = int(end_dt.timestamp())
     duration_ms = max(0, int((end_dt - start_dt).total_seconds() * 1000))
@@ -351,10 +327,7 @@ def build_synthetic_week_turn(
         "type": "task_started",
         "turn_id": turn_id,
         "started_at": started_at,
-        "model_context_window": model_context_window,
     }
-    if first.collaboration_mode_kind:
-        started_payload["collaboration_mode_kind"] = first.collaboration_mode_kind
 
     return [
         {
@@ -390,26 +363,36 @@ def build_synthetic_week_turn(
     ]
 
 
-def replacement_day(unit: OldUnit, weeks: list[WeekBlock]) -> date | None:
+def replacement_day(unit: OldUnit, weeks: list[WeekBlock], replace: bool) -> date | None:
     """Match an existing summary by coverage, not by its import timestamp."""
     messages = [r for r in unit.rows if is_user_assistant_message_row(r)]
-    heading = summary_heading(messages[0])
-    if len(messages) != 1 or not heading:
-        raise SystemExit("Only standalone summaries can be replaced.")
-    text = "\n".join(message_text_parts(messages[0]["payload"]["content"]))
-    if sum(bool(SUMMARY_HEADER_RE.match(s)) for s in text.splitlines()) != 1:
-        raise SystemExit("Only standalone summaries can be replaced.")
-    start, end, _ = parse_week_range(heading, unit.start_day.year, None)
-    if "," not in heading:
-        prior = WeekBlock(heading, text, start, end)
-        if any(w.includes_month_day(start) or prior.includes_month_day(w.start) for w in weeks):
-            raise SystemExit(f"Ambiguous prior summary year: {heading}")
+    if not summary_heading(messages[0]):
         return None
-    for week in weeks:
-        if week.start <= end and start <= week.end:
-            if start < week.start or end > week.end:
-                raise SystemExit(f"New dates partially cover an existing summary: {heading}")
-            return start
+    text = "\n".join(message_text_parts(messages[0]["payload"]["content"]))
+    blocks = parse_weekly_summaries(text.lstrip(), unit.start_day.year)
+    for prior in blocks:
+        if "," not in prior.heading:
+            if any(w.includes_month_day(prior.start) or prior.includes_month_day(w.start) for w in weeks):
+                raise SystemExit(f"Ambiguous prior summary year: {prior.heading}")
+            continue
+        for week in weeks:
+            if week.start > prior.end or prior.start > week.end:
+                continue
+            if not replace:
+                raise SystemExit(f"New block overlaps an existing authored summary: {prior.heading}")
+            if len(messages) != 1 or len(blocks) != 1:
+                raise SystemExit("Only standalone summaries can be replaced.")
+            if unit.rows[0]["type"] == "event_msg" and not any(
+                r["payload"].get("type") == "task_complete"
+                and (r["payload"].get("last_agent_message") or "").startswith("Inserted weekly continuity summary for ")
+                for r in unit.rows
+            ):
+                raise SystemExit(f"Cannot verify this was an authored summary: {prior.heading}")
+            if prior.start < week.start or prior.end > week.end:
+                raise SystemExit(f"New dates partially cover an existing summary: {prior.heading}")
+            unit.start_dt = datetime.combine(prior.start, datetime.min.time(), UTC)
+            unit.end_dt = datetime.combine(prior.end, datetime.min.time(), UTC)
+            return prior.start
     return None
 
 
@@ -440,6 +423,9 @@ def restore_settings(records: list[dict[str, Any]], header: list[dict[str, Any]]
         meta["multi_agent_version"] = version
     if settings:
         header.append(settings)
+    elif any(r["type"] == "turn_context" and r["payload"].get("model") for r in records):
+        raise SystemExit("No saved thread settings. Resume the original with current Codex, "
+                         "complete one turn, close it and retry.")
     if tools:
         meta["dynamic_tools"] = tools["tools"]
 
@@ -515,8 +501,10 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     units = make_old_units(header_rows, [dialogue_rows(turn) for turn in turns], all_turn_dts)
     # A trailing /compact or interrupted empty turn must not consume a protected slot.
     exchanges = [i for i, unit in enumerate(units) if any(map(is_user_assistant_message_row, unit.rows))]
-    safe_tail_turns = min(args.safe_tail_turns, len(exchanges))
-    split = exchanges[-safe_tail_turns] if exchanges else 0
+    prompts = [i for i in exchanges if any(r["type"] == "response_item" and r["payload"].get("role") == "user"
+                                           for r in units[i].rows)]
+    safe_tail_turns = min(args.safe_tail_turns, len(prompts))
+    split = prompts[-safe_tail_turns] if prompts else 0
     old_units = units[:split]
     days = {}
     replaced = 0
@@ -526,8 +514,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         unit = units[pos]
         if unit.matchable:
             days[pos] = unit.start_day
-        elif args.replace_summaries:
-            day = replacement_day(unit, weeks)
+        else:
+            day = replacement_day(unit, weeks, args.replace_summaries)
             if day is not None:
                 unit.matchable = True
                 days[pos] = day
@@ -545,10 +533,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                     "start_date": week.start.isoformat(),
                     "end_date": week.end.isoformat(),
                     "matched_turns": 0,
-                    "first_turn_index": None,
-                    "last_turn_index": None,
                     "rows_removed": 0,
-                    "rows_added": 0,
                 }
             )
             continue
@@ -575,10 +560,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
                 "start_date": week.start.isoformat(),
                 "end_date": week.end.isoformat(),
                 "matched_turns": len(week_positions),
-                "first_turn_index": first_pos,
-                "last_turn_index": last_pos,
                 "rows_removed": rows_removed,
-                "rows_added": 4,
             }
         )
         week_by_start_position[first_pos] = (week, first_pos, last_pos)
@@ -627,7 +609,13 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             generated_at = ts
             break
 
+    text_bytes = sum(len(part.encode("utf-8")) for row in out_rows if is_user_assistant_message_row(row)
+                     for part in message_text_parts(row["payload"].get("content")))
+    window = next((r["payload"]["model_context_window"] for r in reversed(records)
+                   if r["payload"].get("type") == "task_started" and r["payload"].get("model_context_window")), None)
     report = {
+        "estimated_dialogue_tokens": (text_bytes + 3) // 4,
+        "model_context_window": window,
         "source": str(source),
         "summary_file": str(summary_file),
         "original_copy": str(original_copy),
@@ -646,30 +634,16 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             "parsed_weeks": len(weeks),
             "inserted_week_summaries": inserted_week_summaries,
             "matched_old_turns": len(matched_positions),
-            "old_turns_total": sum(pos < len(old_units) for pos in days),
-            "protected_turns": safe_tail_turns,
             "replaced_prior_summaries": replaced,
             "removed_checkpoints": sum(row["type"] == "compacted" for row in records),
-            "kept_safe_tail_records": len(tail_rows),
-            "rebuilt_old_records": len(rebuilt_old_rows),
         },
         "week_matches": week_matches,
         "warnings": [],
         "policy": {
-            "profile": PROFILE,
+            "profile": V3_PROFILE,
             "history_mode": history_mode,
-            "summary_file": str(summary_file),
             "speaker_name": args.speaker_name,
             "safe_tail_turns": safe_tail_turns,
-            "dry_run_only": bool(args.dry_run_only),
-            "summary_format": "weekly-markdown-verbatim",
-            "history": "reviewed summaries and dialogue; regenerate setup without prior checkpoints",
-            "synthetic_turn_shape": [
-                "event_msg.task_started",
-                "response_item.message(role=user, weekly continuity summary)",
-                "event_msg.user_message",
-                "event_msg.task_complete",
-            ],
         },
     }
 
@@ -693,6 +667,8 @@ def main() -> int:
             json.dumps(
                 {
                     "source": report["source"],
+                    "estimated_dialogue_tokens": report["estimated_dialogue_tokens"],
+                    "model_context_window": report["model_context_window"],
                     "summary_file": report["summary_file"],
                     "bytes_saved": report["bytes_saved"],
                     "inserted_week_summaries": report["changes"]["inserted_week_summaries"],

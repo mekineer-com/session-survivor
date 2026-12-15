@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Opt-in native legacy/paginated chat roundtrip against a loopback model stub."""
 
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -107,7 +108,8 @@ def setup(label, *, remote=False):
     home.mkdir()
     store = base / 'codex'
     store.mkdir()
-    (store / 'config.toml').write_text(f'''model = "{'gpt-6.3-astra' if remote else 'gpt-6.1-sol'}"
+    (store / 'config.toml').write_text(f'''model = "gpt-6.1-sol"
+{'model_reasoning_effort = "low"' if remote else ''}
 {'developer_instructions = "V3_DEVELOPER"' if remote else ''}
 model_provider = "local-probe"
 model_auto_compact_token_limit = 1000000
@@ -389,29 +391,32 @@ def check_v3_reconstruction():
     settings = {'model': 'gpt-6.3-astra', 'modelProvider': 'local-probe', 'cwd': str(work),
                 'approvalPolicy': 'never', 'sandbox': 'read-only'}
 
-    def turn(client, text=None):
+    plan = {'mode': 'plan', 'settings': {'model': settings['model'], 'reasoning_effort': 'high',
+                                         'developer_instructions': None}}
+
+    def turn(client, text=None, **options):
         before = len(requests)
         if text is None:
             client.rpc('thread/compact/start', {'threadId': sid})
         else:
-            client.rpc('turn/start', {'threadId': sid, 'input': [{'type': 'text', 'text': text}]})
+            client.rpc('turn/start', {'threadId': sid, 'input': [{'type': 'text', 'text': text}], **options})
         completed = client.wait('turn/completed')['params']['turn']
         assert completed['status'] == 'completed', completed
-        sent = requests[before]['input']
+        request = requests[before]
         if text is None:
-            assert sent[-1]['type'] == 'compaction_trigger'
+            assert request['input'][-1]['type'] == 'compaction_trigger'
         if text in ('PROBE_TOOL', 'PROBE_TOOL_COLD'):
             assert len(requests) == before + 2 and 'NATIVE_42' in requests[-1]['input'][-1]['output']
-        return sent
+        return request
 
-    client = Client(setup('v3-source', remote=True))
-    try:
+    source_store = setup('v3-source', remote=True)
+    with closing(Client(source_store)) as client:
         sid = client.rpc('thread/start', dict(settings, historyMode='legacy'))['thread']['id']
-        for prompt in ('V3_OLD', 'V3_REPLACED', None, 'V3_BEFORE', None, 'V3_AFTER'):
+        for prompt in ('V3_OLD', 'V3_REPLACED', None, 'V3_BEFORE', None):
             turn(client, prompt)
+        original_checkpoint = f'opaque_{len(requests)}'
+        turn(client, 'V3_AFTER', collaborationMode=plan)
         source = Path(client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})['thread']['path'])
-    finally:
-        client.close()
 
     # Date the two replaced turns and their checkpoint before the surviving dialogue.
     rows = [json.loads(line) for line in source.read_text().splitlines()]
@@ -427,6 +432,10 @@ def check_v3_reconstruction():
     summary = ROOT / 'v3.md'
     summary.write_text('\n\n'.join(weeks))
     candidate = profile(source, 'v3-import', '--summary-file', str(summary), script='chat_codex_v3.py')
+    snapshots = [row for row in rows if row['payload'].get('type') == 'thread_settings_applied'
+                 and row['payload']['thread_id'] == sid]
+    assert [row for row in map(json.loads, candidate.read_text().splitlines())
+            if row['payload'].get('type') == 'thread_settings_applied'] == [snapshots[-1]]
     (work / 'AGENTS.md').write_text('V3_WORKSPACE')
     dialogue = [('user', '[Codex]\n\n' + week) for week in weeks] + [
         ('user', 'V3_BEFORE'), ('assistant', 'ANSWER_V3_BEFORE'),
@@ -434,14 +443,24 @@ def check_v3_reconstruction():
     with_tool = dialogue + [('user', 'PROBE_TOOL')]
     completed = with_tool + [('assistant', 'LOCAL_REPLY: PROBE_ONE PROBE_TWO PROBE_THREE')]
 
-    def check_input(items, expected, checkpoints):
+    def bare_resume(client):
+        # The home defaults to Sol/low; only the saved thread should supply Astra/high/Plan.
+        result = client.rpc('thread/resume', {'threadId': sid})
+        actual = result['model'], result['reasoningEffort'], result['collaborationMode']['mode']
+        assert actual == (settings['model'], 'high', 'plan'), ('v3 resume settings', actual)
+
+    def check_input(request, expected, checkpoints, workspace='V3_WORKSPACE'):
+        items = request['input']
+        if items[-1]['type'] != 'compaction_trigger':
+            actual = request['model'], request['reasoning']['effort']
+            assert actual == (settings['model'], 'high'), ('v3 request settings', actual)
         messages = [(item['role'], part['text']) for item in items if item.get('role') in ('user', 'assistant')
                     for part in item['content'] if not part['text'].startswith(('# AGENTS.md', '<environment_context>'))]
         assert messages == expected, ('v3 model dialogue', messages)
         assert [i['encrypted_content'] for i in items if i['type'] == 'compaction'] == checkpoints
         wire = json.dumps(items)
-        assert 'V3_OLD_WORKSPACE' not in wire
-        for marker in ('V3_WORKSPACE', 'V3_DEVELOPER', '<environment_context>'):
+        for marker in (workspace, '# AGENTS.md instructions for ', 'V3_DEVELOPER', '<environment_context>',
+                       '<collaboration_mode># Plan Mode'):
             assert wire.count(marker) == 1, (marker, wire.count(marker))
         tools, = [item['tools'] for item in items if item['type'] == 'additional_tools']
         assert any(tool['name'] == 'spawn_agent' for group in tools for tool in group.get('tools', []))
@@ -451,9 +470,8 @@ def check_v3_reconstruction():
         path = store / 'sessions' / source.name
         path.parent.mkdir()
         shutil.copyfile(candidate, path)
-        client = Client(store)
-        try:
-            client.rpc('thread/resume', dict(settings, threadId=sid))
+        with closing(Client(store)) as client:
+            bare_resume(client)
             view = client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})
             visible = [('user', value[0]['text']) if kind == 'userMessage' else ('assistant', value)
                        for kind, value, _ in chat(view) if kind != 'contextCompaction']
@@ -466,14 +484,28 @@ def check_v3_reconstruction():
             check_input(turn(client, 'PROBE_TOOL'), with_tool, [])
             check_input(turn(client), completed, [])
             return path, f'opaque_{len(requests)}'
-        finally:
-            client.close()
 
     path, opaque = resume('reconstructed', candidate, [])
     cleaned = profile(path, 'v3-post-compact')
     assert model_records(cleaned) == model_records(path)
     resume('cold', cleaned, [opaque])
-    print('legacy PASS: v3 dialogue, display, setup, tools, remote compaction and cold resume', flush=True)
+
+    # Undo on a separate continuation, before the next compaction closes recovery.
+    manifest = json.loads(next((ROOT / 'v3-import/manifests').rglob('*.manifest.json')).read_text())
+    (work / 'AGENTS.md').write_text('V3_OLD_WORKSPACE')
+    shutil.copyfile(candidate, source)
+    with closing(Client(source_store)) as client:
+        bare_resume(client)
+        turn(client, 'V3_NEW')
+    restored = setup('v3-recovered', remote=True)
+    (restored / 'sessions').mkdir()
+    (restored / 'sessions' / source.name).write_bytes(recovery_bytes(manifest))
+    with closing(Client(restored)) as client:
+        bare_resume(client)
+        original = [('user', 'V3_OLD'), ('user', 'V3_REPLACED'), ('user', 'V3_BEFORE'), *dialogue[-2:]]
+        later = [('user', 'V3_NEW'), ('assistant', 'ANSWER_V3_NEW'), ('user', 'V3_VERIFY')]
+        check_input(turn(client, 'V3_VERIFY'), original + later, [original_checkpoint], 'V3_OLD_WORKSPACE')
+    print('legacy PASS: v3 dialogue, display, settings, setup, tools, remote compaction, cold resume and recovery', flush=True)
 
 
 try:

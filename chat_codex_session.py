@@ -263,11 +263,19 @@ def dialogue_rows(turn: list[dict[str, Any]]) -> list[dict[str, Any]]:
         }):
             kept.append(row)
         elif row["type"] == "response_item" and payload.get("type") == "message":
+            metadata = row.get("metadata") or {}
+            if metadata.get("compaction_output"):
+                continue
             role = payload.get("role")
             if role == "user":
                 parts = list(message_text_parts(payload.get("content")))
-                # Don't mistake a pasted wrapper, mixed message or image for injected setup.
-                if parts and "".join(parts) not in visible and all(is_bootstrap_noise(role, p) for p in parts):
+                # Native origin distinguishes a paste from identically worded setup.
+                origin = payload.get("internal_chat_message_metadata_passthrough") or {}
+                kinds = origin.get("content_item_kinds") or []
+                if kinds and all(k in {"agents_md.instructions", "environments.environment_context"} for k in kinds):
+                    continue
+                if (parts and metadata.get("user_input_order") is None and "".join(parts) not in visible
+                        and all(is_bootstrap_noise(role, p) for p in parts)):
                     continue
                 has_dialogue = True
             elif role != "assistant":
