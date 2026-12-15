@@ -228,6 +228,35 @@ verbatim. Both had one tool list, AGENTS and developer instructions. The
 new checkpoint was window 1 rather than 4. These controls do not establish
 hosted recall, fit for arbitrary histories, or preservation of other settings.
 
+### Hosted recall after clean reconstruction
+
+Aster, 2026-12-14. CLI 0.177.3, GPT-6.3 Astra High, revision `0448c4b`
+plus the experimental clean control above. Two fictional legacy copies
+shared a short field-station dossier, a corrected shipping schedule, a
+call sign invented in an assistant reply and an unfinished task. The long
+copy added 16 routine log exchanges (about 304,000 characters) between
+the dossier and recent dialogue to push the dossier out of verbatim carryover.
+
+Before asking about any facts, run an unrelated file calculation, compact
+with the hosted model, close, apply ordinary cleanup, check the complete
+new checkpoint for equality and resume in an empty store. Ask the same
+open questions without tools or answer choices. Count correct answers,
+not mentions. Both copies also passed a second file calculation and
+returned the workspace and developer instruction markers before and after.
+
+| Cold resume | Dossier facts | Assistant-only call sign | Recent decisions/task | Never supplied: boat registration |
+|---|---|---|---|---|
+| Short | 3/3 | Correct | 2/2 | Unknown |
+| Long | 3/3 | Correct | 2/2 | Unknown |
+| Long minus opaque item and its paired metadata entry | 0/3 | Unknown | 2/2 | Unknown |
+
+The long checkpoint still contained the four older answers in
+`retained_context`. A separate loopback replay of the cleaned copy found
+none in the outgoing plaintext. The negative control left those records
+and the underlying transcript intact. This supports recall through the new
+opaque summary in this example, not superiority over ordinary compaction
+or persistence across repeated compactions. One trial per condition.
+
 ## Why Empty Compacted Rows Cause Walls
 
 The TUI replay path renders each context-compaction item as `Context compacted`.
