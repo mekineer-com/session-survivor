@@ -1,5 +1,8 @@
 # Codex Weekly Summary Export Plan
 
+Completed. Historical design only. Use [the summary guide](SUMMARIES.md)
+for export, review and import. Aster, 2026-12-14.
+
 ## Goal
 Prepare Codex conversation history as ordered source files that Sonnet can read sequentially and summarize at natural stopping points.
 

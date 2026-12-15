@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import unittest
 
 from chat_codex_v3 import build_synthetic_week_turn, make_old_units, parse_weekly_summaries, run
+from codex_safety import recovery_bytes
 from export_codex_summary_source import ChatRow, collect_rows, write_exports
 
 
@@ -218,8 +219,16 @@ class ChatCodexV3Test(unittest.TestCase):
             args.dry_run_only = True
             with self.assertRaisesRegex(SystemExit, "overlaps"):
                 run(args)
+            args.safe_tail_turns = 2
+            rows.extend(turn("2026-05-10", "latest"))
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            summary.write_text("## Week of May 1, 2026\n\nFirst")
+            with self.assertRaisesRegex(SystemExit, "protected turn"):
+                run(args)
+            args.safe_tail_turns = 1
+            summary.write_text("## Period of May 1-8, 2026\n\nDossier.")
             old[-1]["payload"] = {"type": "turn_aborted"}
-            source.write_text("".join(json.dumps(row) + "\n" for row in rows + turn("2026-05-10", "keep")))
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
             args.replace_summaries = True
             with self.assertRaisesRegex(SystemExit, "authored"):
                 run(args)
@@ -371,13 +380,21 @@ class ChatCodexV3Test(unittest.TestCase):
                 write_exports(rows[:2], source, root, "collapsed", "phase_only")
             self.assertEqual((output / "INDEX.md").read_bytes(), before)
 
-    def test_publishes_complete_candidate(self):
-        with tempfile.TemporaryDirectory() as directory:
-            _, _, args = fixture(Path(directory))
-            report = run(args)
-            self.assertTrue(Path(report["compacted_copy"]).exists())
-            self.assertTrue(Path(report["manifest_path"]).exists())
-            self.assertTrue(Path(report["report_path"]).exists())
+    def test_recovery_has_one_setup_and_preserves_later_work(self):
+        setup = (b'{"type":"response_item","payload":{"type":"additional_tools","role":"developer"}}\n'
+                 b'{"type":"world_state","payload":{"full":true}}\n'
+                 b'{"type":"turn_context","payload":{"multi_agent_version":"v2"}}\n')
+        later = b'{"type":"response_item","payload":{"role":"user","type":"message","content":"new"}}\n'
+        for existing in (False, True):
+            with self.subTest(existing=existing), tempfile.TemporaryDirectory() as directory:
+                source, _, args = fixture(Path(directory))
+                if existing:
+                    source.write_bytes(setup + source.read_bytes())
+                original = source.read_bytes()
+                report = run(args)
+                manifest = json.loads(Path(report["manifest_path"]).read_text())
+                source.write_bytes(Path(report["compacted_copy"]).read_bytes() + setup + later)
+                self.assertEqual(recovery_bytes(manifest), original + (b"" if existing else setup) + later)
 
     def test_export_preserves_corrections_and_assistant_only_replies_in_source_order(self):
         with tempfile.TemporaryDirectory() as directory:

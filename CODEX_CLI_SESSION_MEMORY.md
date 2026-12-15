@@ -124,7 +124,7 @@ Plain English:
 - `compacted.payload.replacement_history` is the machine checkpoint that actually resets the model's resumed memory.
 - native Codex compaction can store readable user messages inside `replacement_history`; assistant history may be represented only by a compaction/summary item, which can be encrypted or otherwise not human-readable. This follows `collect_user_messages()` and `build_compacted_history()` in `codex-rs/core/src/compact.rs`.
 - Session Survivor writes labeled summaries as user messages. That makes them eligible for retention, not permanent.
-- a compacted row without `replacement_history` is still a real Codex row shape; do not delete it just because it looks empty.
+- A checkpoint without `replacement_history` still changes replay. V3 intentionally removes the whole row.
 
 ## Checkpoint replay and message order
 
@@ -161,12 +161,10 @@ different prose. Inside an intact checkpoint, [paired metadata](https://github.c
 belongs to the item at the same position. A length mismatch invalidates
 the row; equal lengths alone do not establish correct pairing.
 
-**V3 test gap:** November's extension probe summarized the checkpoint turns
-themselves. In December's fictional native resumes with a later checkpoint,
-all 25 headings were on disk but only nine reached the first request, one
-partially. Longer intervening prompts left none. Check both sides of a
-recent exchange before and after a surviving checkpoint in the outgoing
-request, not just the file or display. See the [reconstruction experiment](#legacy-reconstruction-experiment).
+**Regression coverage:** Earlier v3 builds could leave all 25 headings
+on disk while sending only nine or even none. The native probe now checks
+outgoing dialogue, setup, settings, compaction, cold resume and recovery.
+See the [reconstruction experiment](#legacy-reconstruction-experiment).
 
 ### Legacy reconstruction experiment
 
@@ -266,91 +264,25 @@ file checks passed. After hosted compaction, ordinary cleanup and cold
 resume, all six answers were correct, including a new assistant-only call
 sign. The model marked the unsupplied registration unknown.
 
-## Why Empty Compacted Rows Cause Walls
+## Ordinary cleanup versus v3
 
-The TUI replay path renders each context-compaction item as `Context compacted`.
+Ordinary cleanup keeps the latest native checkpoint, the final checkpoint
+before the protected tail, and readable older summaries. Earlier empty
+checkpoint rows can be dropped. Preserve turn boundaries and the recent
+setup records; never add backup markers as timeline dividers. Follow the
+[runbook](CODEX_SESSION_SURVIVOR_RUNBOOK.md).
 
-So preserving hundreds of empty `compacted` shells can produce a visible wall of:
+For v3, [check the reconstructed dialogue instead](SUMMARIES.md).
+On CLI 0.177.3 a bare resume preserved the thread's model, effort and
+Plan mode with its own settings snapshot. Removing the snapshot in a
+fictional source changed Sol High/Plan to Astra Low/Default after v3.
+One normal turn on the original regenerated the snapshot. A checkpoint's
+empty dynamic-tool list also mattered: omitting the clear brought back a
+fictional tool from session metadata.
 
-```text
-Context compacted
-Context compacted
-Context compacted
-```
-
-That wall is UI replay noise. It does not prove the rows are useful model memory, but it also does not prove they are safe to delete from every file.
-
-## Fields That Matter To Ordinary Cleanup
-
-Keep:
-
-- original `session_meta`
-- original row order when a clean source exists
-- `response_item` rows that form reconstructed model history
-- recent native tail rows
-- `turn_context` rows in the native tail
-- `world_state` rows in the native tail
-- `event_msg` rows that define user-turn boundaries, rollback, token usage, and visible resume history
-- `compacted` rows from a clean original source, even if the readable `message` is empty
-- compacted `window_number` / window ids from clean original structure
-- non-empty `compacted.payload.message` summaries when present
-
-Strip:
-
-- bulky old `compacted.payload.replacement_history` when reducing context pressure
-
-Drop only when proven:
-
-- duplicated/flooded compacted rows introduced by our own bad repair
-- rows that are artifacts of marker mining/sorting, not rows from a clean original structure
-
-Do not mine compacted shells from backups just to create timeline dividers. But if a clean original source has those rows in-place, preserving original structure is safer than guessing they are useless.
-
-## Safe Strategy For `chat_codex_session.py`
-
-Default should stay:
-
-- old history becomes compact chat-focused rows
-- recent native tail stays native
-- readable compacted summaries stay
-- the newest native checkpoint stays intact, including its full replacement history
-- default cleanup retains the last checkpoint before the recent tail and strips replacement history from earlier ones
-- compacted rows from clean structure are preserved unless proven to be duplicated flood artifacts
-- `safe_tail_turns=1`
-
-Best operator timing:
-
-1. Let Codex compact.
-2. Wait for compaction to finish and exit Codex. No extra turn is needed.
-3. Follow the [maintenance runbook](CODEX_SESSION_SURVIVOR_RUNBOOK.md).
-
-Running right before Codex compacts is less useful because Codex immediately creates a fresh bulky native checkpoint.
-
-## Formatting Is A By-Product
-
-The point of studying Codex memory is not to make prettier JSONL. The formatting rules follow from the memory rules:
-
-- Preserve original structure first.
-- Strip proven bulk second.
-- Remove only proven artifacts third.
-
-Do not flatten everything into plain chat without preserving enough native tail. Codex's reconstruction also uses:
-
-- user-turn boundaries from `response_item` messages
-- rollback markers from `event_msg`
-- latest model/cwd/sandbox state from `turn_context`
-- world-state replay from `world_state` and compacted window fields
-- token usage from latest token-count `event_msg`
-
-For old summarized history, exact native structure can be reduced only after we know what memory is being replaced. For the live tail, preserve native shape.
-
-## Practical Check After Any Rewrite
-
-Before swapping a candidate session live:
-
-- JSONL parses line by line.
-- first row still includes the original session id.
-- readable compacted summaries are still present if they existed.
-- old `replacement_history` bulk is gone unless intentionally kept.
-- no marker wall was introduced by our rewrite.
-- latest native tail still contains relevant `turn_context`, `world_state`, `event_msg`, and `response_item` rows.
+Replaying the entire appended suffix on v3 undo duplicated instructions
+and tools. Skipping the setup without its matching baseline hid changes
+to AGENTS.md. With both skipped, the changed workspace matched the
+untouched control. If the restored file itself had no setup, keep the new
+one: two imports before resume otherwise lost developer instructions.
+Verified on fictional sessions with a loopback provider. Aster, 2026-12-14.

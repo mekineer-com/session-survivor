@@ -366,7 +366,7 @@ def build_synthetic_week_turn(
 def replacement_day(unit: OldUnit, weeks: list[WeekBlock], replace: bool) -> date | None:
     """Match an existing summary by coverage, not by its import timestamp."""
     messages = [r for r in unit.rows if is_user_assistant_message_row(r)]
-    if not summary_heading(messages[0]):
+    if len(messages) != 1 or not summary_heading(messages[0]):
         return None
     text = "\n".join(message_text_parts(messages[0]["payload"]["content"]))
     blocks = parse_weekly_summaries(text.lstrip(), unit.start_day.year)
@@ -380,7 +380,7 @@ def replacement_day(unit: OldUnit, weeks: list[WeekBlock], replace: bool) -> dat
                 continue
             if not replace:
                 raise SystemExit(f"New block overlaps an existing authored summary: {prior.heading}")
-            if len(messages) != 1 or len(blocks) != 1:
+            if len(blocks) != 1:
                 raise SystemExit("Only standalone summaries can be replaced.")
             if unit.rows[0]["type"] == "event_msg" and not any(
                 r["payload"].get("type") == "task_complete"
@@ -501,8 +501,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     units = make_old_units(header_rows, [dialogue_rows(turn) for turn in turns], all_turn_dts)
     # A trailing /compact or interrupted empty turn must not consume a protected slot.
     exchanges = [i for i, unit in enumerate(units) if any(map(is_user_assistant_message_row, unit.rows))]
-    prompts = [i for i in exchanges if any(r["type"] == "response_item" and r["payload"].get("role") == "user"
-                                           for r in units[i].rows)]
+    prompts = [i for i in exchanges if units[i].matchable and any(
+        r["type"] == "response_item" and r["payload"].get("role") == "user" for r in units[i].rows
+    )]
     safe_tail_turns = min(args.safe_tail_turns, len(prompts))
     split = prompts[-safe_tail_turns] if prompts else 0
     old_units = units[:split]

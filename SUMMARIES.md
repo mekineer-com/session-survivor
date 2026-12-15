@@ -19,8 +19,9 @@ python3 export_grok_summary_source.py /path/to/closed/grok/session \
 
 Open the exported `INDEX.md`. Each exchange belongs to the UTC day its turn
 started, even if the answer arrived after midnight. The Codex export is text
-only. Its default pairs prompts with final answers; use `--mode raw` if you
-also need intermediate messages. Don't export linked Codex files individually.
+only. Read in index order, not filename order. The default prefers marked
+final answers and keeps all replies if none is marked. Use `--mode raw`
+to review intermediate messages too. Don't export linked files individually.
 
 ## Write and review
 
@@ -51,8 +52,8 @@ prefix in the file. The importer adds the label. Check the decisions and
 corrections against the original, especially exchanges where the final
 answer alone doesn't explain why something changed.
 
-- **Codex:** Each block must match a continuous range of older turns.
-  A compaction without dialogue does not count toward the protected turns.
+- **Codex:** Use nonoverlapping blocks matching continuous ranges of older
+  turns. Compactions and helper replies don't use up protected prompt slots.
   If you rewind, export again and revise the affected blocks before importing.
 - **Grok:** Cover consecutive prompts starting with the oldest unsummarized
   prompt. Leave the most recent turn outside the date ranges. After v3,
@@ -86,9 +87,13 @@ python3 chat_grok_v3.py /path/to/closed/grok/session \
 
 **Codex:** Add `--dry-run-only` to check the dates before writing files.
 V3 rebuilds the same session from labeled summaries and remaining dialogue.
-It drops old checkpoints, rendered setup, reasoning and tool exchanges in
+It drops every checkpoint, rendered setup, reasoning and tool exchanges in
 one pass. Protected turns keep dialogue, not tool results. If you still
 need those results, use [ordinary cleanup](README.md#codex) instead.
+No pre-exit compaction is needed. If v3 reports missing thread settings,
+resume the original with current Codex, finish one turn and close it.
+Setup comes from the current configuration. App-server clients must
+resupply any custom developer instructions on resume.
 
 **Grok:** Summaries replace the older dialogue in the model's chat. The
 display history remains available. Use `--current-chat-only` on subsequent
@@ -100,8 +105,11 @@ Check the completed manifest and report. Every intended block must be present
 once, with no warnings. Compare the speaker, text, previous summaries and
 remaining dialogue with the source. Check that no withdrawn work reappears.
 
-For Codex, list the candidate's headings and check that it has no old
-checkpoint. Substitute the path to the candidate under `compacted/`.
+For Codex, compare `estimated_dialogue_tokens` (UTF-8 text bytes divided
+by four) with the last recorded `model_context_window` and the model
+you intend to use. It excludes setup, tools and images. If close, cover
+more history with summaries. Check the headings and absence of checkpoints
+with `jq` and `rg`:
 
 ```sh
 CANDIDATE=/path/to/candidate.jsonl

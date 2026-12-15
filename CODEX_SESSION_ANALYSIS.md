@@ -145,12 +145,14 @@ do not. This was an old local assumption becoming incompatible with an upstream
 format path, not the October9 checkpoint-metadata fix. Vesper's precise original
 creation binary or migration history was not independently established.
 
-## One Rule You Must Not Break
+## Ordinary Cleanup Boundaries
 
 - `event_msg.payload.type == task_started` records are turn boundaries.
 - Removing all `task_started` records breaks turn parsing for compaction logic.
 - `task_complete` and `context_compacted` help continuity and should stay in native-tail workflows.
-- Preserve JSONL shape before deleting rows. For Codex `compacted` rows, keep original row placement when a clean source exists, keep readable `payload.message` summaries, and strip bulky `payload.replacement_history`; do not mine extra empty compacted shells from backups just as timeline separators.
+- Preserve the latest checkpoint, including its complete history. Older
+  checkpoints keep readable summaries. V3 deliberately replaces this
+  structure with reviewed conversation history.
 
 ## Common Failure Modes (In Plain Terms)
 

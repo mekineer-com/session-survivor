@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hashlib import sha256
+from io import BytesIO
 import json
 from pathlib import Path
 import sqlite3
@@ -35,9 +36,11 @@ def recovery_bytes(manifest: dict) -> bytes:
         last = original.rfind(b"\n", 0, -1) + 1
         ordinal = json.loads(original[last:])["ordinal"]
     suffix = live[len(candidate):]
-    # A v3 resume emits a fresh setup before the first turn context. The
-    # original already has its own. Keep every byte after that prefix.
-    setup = manifest.get("profile") == V3_PROFILE
+    # V3 emits initial setup and a matching baseline. Skip both so Codex
+    # computes changes against the restored version, not the discarded one.
+    setup = manifest.get("profile") == V3_PROFILE and any(
+        json.loads(line)["type"] in {"turn_context", "compacted"} for line in BytesIO(original)
+    )
     kept = []
     for line in suffix.splitlines(keepends=True):
         row = json.loads(line)
@@ -51,8 +54,9 @@ def recovery_bytes(manifest: dict) -> bytes:
             ordinal = row["ordinal"]
         if setup:
             if row["type"] in {"world_state", "turn_context"}:
-                setup = False
-            elif row["type"] == "response_item":
+                setup = row["type"] != "turn_context"
+                continue
+            if row["type"] == "response_item":
                 payload = row["payload"]
                 if payload.get("role") == "developer":
                     continue

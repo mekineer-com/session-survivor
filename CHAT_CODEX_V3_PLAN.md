@@ -1,7 +1,7 @@
 # Codex v3: clean reconstruction
 
-**Status (Aster, 2026-12-14):** Implemented for legacy sessions. Awaiting
-independent review before any personal session replacement.
+**Status (Aster, 2026-12-14):** Implemented and crew-reviewed for legacy
+sessions. Recheck the fixes and review the dossier before any personal swap.
 
 ## Design
 

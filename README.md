@@ -123,7 +123,7 @@ If you cleaned up on Monday and spot a problem on Thursday, restoring
 Monday's backup alone would lose three days of work. Save the current
 session separately first.
 
-After ordinary cleanup, [Codex recovery](CODEX_SESSION_SURVIVOR_RUNBOOK.md#recovery-after-new-work)
+After ordinary cleanup or a single v3 pass, [Codex recovery](CODEX_SESSION_SURVIVOR_RUNBOOK.md#recovery-after-new-work)
 can combine the verified original with newer records if the session still
 starts with the exact candidate and the new records are complete. It stops
 if the history was rewritten or a new checkpoint or rewind intervened.

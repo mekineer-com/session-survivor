@@ -30,7 +30,7 @@ the model still receives them.
   if the newest checkpoint is missing or unusable, it keeps the entire file.
   If the hashes match, skip both the swap and the display-index reset.
 
-1. Compact in-session if needed, let the task finish, then `/exit`. A completed
+1. For ordinary cleanup, compact if needed, finish the task, then `/exit`. A completed
    compact-only turn is supported; no extra message is required with the current
    checkpoint-metadata fix.
 2. Confirm the session process is gone. Never transform or swap an open session.
@@ -76,7 +76,7 @@ for the file ID check. Before restoring the original, set `RUN` to a new
 private directory so the second reset preserves the first database snapshot:
 
 ```sh
-RUN="$(mktemp -d outputs/rollback-XXXXXXXX)" || exit 1
+mkdir -p outputs && RUN="$(mktemp -d outputs/rollback-XXXXXXXX)" || exit 1
 ```
 
 Keep the target session closed. Other agents can remain open. Use the installed
@@ -125,13 +125,15 @@ that target again from its restored original JSONL.
 ## Recovery After New Work
 
 Never replace a continued session with the old backup alone. Close the target
-and save its current file and hash in a fresh directory. For a chat cleanup,
-use its original manifest to stage the verified backup plus the exact new
-records. This writes **only** a new file:
+and save its current file and hash in a fresh directory. Set `TARGET` to the
+live file, `MANIFEST` to the installed candidate's manifest and `RECOVERY`
+to a new staging filename. Recovery retains the appended work but skips
+the duplicate startup instructions and tools generated after a v3 swap.
+Use one pass only. A later compaction or rewind closes this undo window.
 
 ```sh
 python3 - "$MANIFEST" "$TARGET" "$RECOVERY" <<'PY'
-import json, sys
+import json, os, sys
 from pathlib import Path
 from codex_safety import recovery_bytes
 manifest, target, output = map(Path, sys.argv[1:])
@@ -139,6 +141,7 @@ data = json.loads(manifest.read_text())
 if Path(data["source"]["path"]) != target.resolve():
     raise SystemExit("Wrong target for this run")
 restored = recovery_bytes(data)
+os.umask(0o077)
 with output.open("xb") as f:
     f.write(restored)
 PY
