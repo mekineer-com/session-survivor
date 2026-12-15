@@ -164,7 +164,43 @@ themselves. In December's fictional native resumes with a later checkpoint,
 all 25 headings were on disk but only nine reached the first request, one
 partially. Longer intervening prompts left none. Check both sides of a
 recent exchange before and after a surviving checkpoint in the outgoing
-request, not just the file or display. Test the next compaction separately.
+request, not just the file or display. See the [reconstruction experiment](#legacy-reconstruction-experiment).
+
+### Legacy reconstruction experiment
+
+Aster, 2026-12-14, CLI 0.177.3. Disposable legacy sessions, not a v3
+implementation. Adapted `probe_codex_chat.py` with provider capability
+`remote_compaction = "v2"`: capture the request ending in `compaction_trigger`
+and return a synthetic opaque compaction item. This tests what the CLI
+sends and retains, not what a hosted model understands or remembers.
+
+The source included a prior authored week and three native compactions.
+Import a 59,385-character fictional dossier over the first period, then run
+ordinary cleanup. In the long case, 18 later exchanges (288,196 user
+characters) ended at a checkpoint. Compare the first resume and the next
+compaction request after a successful tool round trip:
+
+| Candidate | Dossier | Complete recent prompts / replies | Setup |
+|---|---|---|---|
+| Current v3 plus cleanup | Absent | 4 / 0 | Present |
+| Remove checkpoint rows only | Full | 18 / 18 | Missing AGENTS and configured developer instructions |
+| Clean reconstruction below | Full | 18 / 18 | Present once |
+
+The clean control used the original session identity, display and turn
+events, one dossier instead of the superseded week, and the real dialogue
+of the fixture in order. Let Codex regenerate setup rather than replaying
+stale baselines. Preserve the effective [agent-tool version](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/history/src/lib.rs#L961)
+in session metadata: dropping all turn contexts without it switched these
+fixtures from V2 to V1. Clearing only `world_state` missed developer instructions;
+in a partial rewrite retaining initial setup it duplicated AGENTS and tools.
+
+After remote compaction, ordinary cleanup and another resume, the long
+control kept 15 complete prompts and part of another, not the dossier
+verbatim. The shorter control (seven exchanges, 96,070 user characters)
+kept the dossier and all seven prompts. Neither kept ordinary replies
+verbatim. Both had one tool list, AGENTS and developer instructions. The
+new checkpoint was window 1 rather than 4. These controls do not establish
+hosted recall, fit for arbitrary histories, or preservation of other settings.
 
 ## Why Empty Compacted Rows Cause Walls
 
