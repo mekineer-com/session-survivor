@@ -4,6 +4,8 @@ Session Survivor lets you renew your agent's existing memory rather than maintai
 
 As conversations grow, coding agents automatically summarize older exchanges. Repeated summarization can accumulate inaccuracies and lose important details. Session Survivor lets you reconstruct that memory from the original conversations, choosing which experiences, decisions and lessons to preserve.
 
+When Codex compacts a conversation, it saves a summary called a checkpoint. Session Survivor's v3 removes all existing checkpoints. The next time Codex compacts, it creates an entirely new checkpoint from your reviewed summaries and recent conversation, breaking the chain of accumulated summarization errors.
+
 When Codex reads a file or runs a command, it saves the output alongside
 your conversation. After a compaction (automatic or via `/compact`), Codex
 builds the model's context from the summary and messages it kept at that
