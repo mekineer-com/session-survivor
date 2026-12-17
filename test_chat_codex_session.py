@@ -17,6 +17,8 @@ from chat_codex_session import (compact_chat_records, compact_old_turn, compact_
 from export_codex_summary_source import collect_rows
 from codex_safety import recovery_bytes
 
+SESSION_ID = "12345678-1234-4321-8123-123456789012"
+
 
 def candidate_fixture(root: Path):
     source = root / "synthetic.jsonl"
@@ -103,7 +105,7 @@ class ChatCodexSessionTest(unittest.TestCase):
                 event = ({"type": "user_message", "message": prompt} if mode == "legacy" else {
                     "type": "item_completed", "item": {"type": "UserMessage", "content": [{"type": "text", "text": prompt}]}})
                 rows.insert(2, {"type": "event_msg", "payload": event})
-                rows.insert(0, {"type": "session_meta", "payload": {"history_mode": mode}})
+                rows.insert(0, {"type": "session_meta", "payload": {"history_mode": mode, "id": SESSION_ID}})
                 for i, row in enumerate(rows):
                     row["timestamp"] = f"2026-12-01T00:00:{i:02}Z"
                     if mode == "paginated":
@@ -121,7 +123,7 @@ class ChatCodexSessionTest(unittest.TestCase):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 source, _, args, paths = candidate_fixture(Path(directory))
                 base = [json.loads(line) for line in source.read_bytes().splitlines()]
-                rows = [{"type": "session_meta", "payload": {"history_mode": mode}}]
+                rows = [{"type": "session_meta", "payload": {"history_mode": mode, "id": SESSION_ID}}]
 
                 def ask(text):
                     user = {"type": "user_message", "message": text} if mode == "legacy" else {
@@ -197,6 +199,47 @@ class ChatCodexSessionTest(unittest.TestCase):
             rows = prior + [start, *state, message("undo me"), undo, *later]
             _, turns, _ = split_session_objects(rows, apply_rewinds=True)
             self.assertEqual(turns, [prior + state, later])
+        replacement = {"type": "turn_context", "payload": {"model": "replacement"}}
+        rows = prior + [start, plan, message("undo me"), undo, start, replacement, message("next")]
+        _, turns, _ = split_session_objects(rows, apply_rewinds=True)
+        self.assertEqual(turns, [prior, [start, replacement, message("next")]])
+
+    def test_cleanup_preserves_latest_settings_per_thread_in_source_order(self):
+        def settings(thread, mode):
+            return {"type": "event_msg", "payload": {"type": "thread_settings_applied",
+                    "thread_id": thread, "thread_settings": {"mode": mode}}}
+
+        old = settings(SESSION_ID, "default")
+        own = settings(SESSION_ID, "plan")
+        other = settings("other", "default")
+        ctx = {"type": "turn_context", "payload": {"model": "fictional"}}
+        undo = {"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 1}}
+        for mode in ("paginated", "legacy"):
+            for case in ("first", "whole", "follow-up", "none"):
+                with self.subTest(mode=mode, case=case), tempfile.TemporaryDirectory() as directory:
+                    source, _, args, paths = candidate_fixture(Path(directory))
+                    start, ask, answer, end, *later = map(json.loads, source.read_text().splitlines())
+                    rows = [{"type": "session_meta", "payload": {"history_mode": mode, "id": SESSION_ID}}]
+                    if case == "whole":
+                        rows += [start, ask, answer, end]
+                    rows += [start, old]
+                    if case == "follow-up":
+                        rows += [ask, answer, ask]
+                    rows += [ctx, own, other]
+                    if case != "follow-up":
+                        rows += [ask, answer]
+                    rows.append(end)
+                    if case != "none":
+                        rows.append(undo)
+                    rows += later
+                    if mode == "paginated":
+                        rows = [dict(r, ordinal=i) for i, r in enumerate(rows)]
+                    source.write_text("".join(json.dumps(r) + "\n" for r in rows))
+                    self.assertEqual(run_candidate(args), 0)
+                    result = list(map(json.loads, paths[1].read_text().splitlines()))
+                    state = [r["payload"] for r in result if r["type"] == "turn_context"
+                             or r["payload"].get("type") == "thread_settings_applied"]
+                    self.assertEqual(state, [r["payload"] for r in (ctx, own, other)])
 
     def test_skill_fragment_is_not_an_extra_prompt(self):
         content = [{"type": "input_text", "text": "invoke"}, {"type": "input_text", "text": "<skill>example</skill>"}]
@@ -249,7 +292,7 @@ class ChatCodexSessionTest(unittest.TestCase):
                     source, _, args, paths = candidate_fixture(Path(directory))
                     args.keep_current_span = True
                     rows = [json.loads(line) for line in source.read_bytes().splitlines()]
-                    rows.insert(0, {"type": "session_meta", "payload": {"history_mode": mode}})
+                    rows.insert(0, {"type": "session_meta", "payload": {"history_mode": mode, "id": SESSION_ID}})
                     rows.insert(2, {"type": "world_state", "payload": {"prior": True}})
                     start = len(rows) - 4
                     if checkpoint != "none":
@@ -299,12 +342,27 @@ class ChatCodexSessionTest(unittest.TestCase):
         self.assertEqual(state["synthetic_old_task_complete"], 0)
         self.assertEqual(state["synthetic_old_user_message_events"], 0)
 
+    def test_paginated_bad_header_or_events_publish_nothing(self):
+        for bad, error in (({"type": "session_meta", "payload": {"history_mode": "paginated"}}, "session ID"),
+                           ({"type": "event_msg", "payload": None}, "payload"),
+                           ({"type": "event_msg", "payload": {"type": "item_completed", "item": None}}, "canonical item")):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as directory:
+                source, _, args, paths = candidate_fixture(Path(directory))
+                rows = list(map(json.loads, source.read_text().splitlines()))
+                rows.insert(0, bad)
+                if bad["type"] != "session_meta":
+                    rows.insert(0, {"type": "session_meta", "payload": {"id": SESSION_ID, "history_mode": "paginated"}})
+                source.write_text("".join(json.dumps(dict(r, ordinal=i)) + "\n" for i, r in enumerate(rows)))
+                with self.assertRaisesRegex(SystemExit, error):
+                    run_candidate(args)
+                self.assertFalse(any(p.exists() for p in paths))
+
     def test_paginated_invalid_ordinals_publish_nothing(self) -> None:
         for invalid in (None, True, -1, "1", 0):
             with self.subTest(ordinal=invalid), tempfile.TemporaryDirectory() as directory:
                 source, _, args, public_paths = candidate_fixture(Path(directory))
                 rows = [json.loads(line) for line in source.read_text().splitlines()]
-                rows.insert(0, {"type": "session_meta", "payload": {"history_mode": "paginated"}})
+                rows.insert(0, {"type": "session_meta", "payload": {"history_mode": "paginated", "id": SESSION_ID}})
                 for ordinal, row in enumerate(rows):
                     row["ordinal"] = ordinal
                 rows[-1]["ordinal"] = invalid
@@ -405,7 +463,7 @@ class ChatCodexSessionTest(unittest.TestCase):
                     rows = [json.loads(line) for line in source.read_text().splitlines()]
                     rows.insert({"header": 0, "old-turn": 3, "safe-tail": 7}[position], anchor)
                     if mode == "paginated":
-                        rows.insert(0, {"type": "session_meta", "payload": {"history_mode": mode}})
+                        rows.insert(0, {"type": "session_meta", "payload": {"history_mode": mode, "id": SESSION_ID}})
                         for ordinal, row in enumerate(rows):
                             row["ordinal"] = ordinal
                     source.write_text("".join(json.dumps(row) + "\n" for row in rows))
@@ -525,7 +583,7 @@ class ChatCodexSessionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             source, _, args, public_paths = candidate_fixture(Path(directory))
             rows = [json.loads(line) for line in source.read_text().splitlines()]
-            rows.insert(0, {"type": "session_meta", "payload": {"history_mode": "paginated"}})
+            rows.insert(0, {"type": "session_meta", "payload": {"history_mode": "paginated", "id": SESSION_ID}})
             for ordinal, row in enumerate(rows, 30):
                 row["ordinal"] = ordinal
             source.write_text("".join(json.dumps(row) + "\n" for row in rows))

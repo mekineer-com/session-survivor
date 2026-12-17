@@ -3,6 +3,7 @@
 
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import base64
 import json
 import os
 from pathlib import Path
@@ -59,6 +60,12 @@ class Handler(BaseHTTPRequestHandler):
             return
         number = len(requests)
         text = 'ANSWER_' + last_user if last_user.startswith('V3_') else 'LOCAL_REPLY: PROBE_ONE PROBE_TWO PROBE_THREE'
+        if last_user.startswith('PLAN_IMAGE'):
+            text = '<proposed_plan>\n# IMAGE_PLAN\n</proposed_plan>'
+        elif last_user == 'PLAN_TAIL':
+            text = 'Introduction\n<proposed_plan>\n# TAIL_PLAN\n</proposed_plan>'
+        elif last_user == 'REVIEW_TARGET':
+            text = 'REVIEW_RESULT'
         item = {'id': f'msg_local_{number}', 'type': 'message', 'role': 'assistant',
                 'status': 'completed', 'phase': 'final_answer',
                 'content': [{'type': 'output_text', 'text': text, 'annotations': []}]}
@@ -198,8 +205,10 @@ def chat(view, ids=False):
     result = []
     for turn in view['thread']['turns']:
         for item in turn['items']:
-            if item['type'] in ('userMessage', 'agentMessage', 'contextCompaction'):
-                result.append((item['type'], item.get('text', item.get('content')), item.get('id') if ids else None))
+            if item['type'] in ('userMessage', 'agentMessage', 'contextCompaction', 'plan',
+                                'enteredReviewMode', 'exitedReviewMode'):
+                value = item.get('text', item.get('content', item.get('review')))
+                result.append((item['type'], value, item.get('id') if ids else None))
     return result
 
 
@@ -389,6 +398,74 @@ def model_records(path):
     return [rows[start]['payload']] + [row['payload'] for row in rows[start + 1:] if row.get('type') == 'response_item']
 
 
+def check_native_display(mode):
+    prefix = mode + '-display-'
+    store = setup(prefix + 'source')
+    image = ROOT / (prefix + 'pixel.png')
+    image.write_bytes(base64.b64decode(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='))
+    plan = {'mode': 'plan', 'settings': {'model': 'gpt-6.3-astra', 'reasoning_effort': 'high',
+                                         'developer_instructions': None}}
+    with closing(Client(store)) as client:
+        sid = client.rpc('thread/start', {'historyMode': mode, 'cwd': str(ROOT / 'work'),
+                         'approvalPolicy': 'never', 'sandbox': 'read-only'})['thread']['id']
+        # Keep the review first after the summary: its entry marker precedes its task_started.
+        for text in ('REPLACE_ME', 'REVIEW_TARGET', 'PLAN_IMAGE', 'PLAN_TAIL'):
+            if text == 'REVIEW_TARGET':
+                client.rpc('review/start', {'threadId': sid, 'delivery': 'inline',
+                           'target': {'type': 'custom', 'instructions': text}})
+            else:
+                parts = [{'type': 'text', 'text': text}]
+                if text == 'PLAN_IMAGE':
+                    parts.append({'type': 'localImage', 'path': str(image)})
+                client.rpc('turn/start', {'threadId': sid, 'input': parts, 'collaborationMode': plan})
+            assert client.wait('turn/completed')['params']['turn']['status'] == 'completed'
+        source = Path(client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})['thread']['path'])
+
+    # Only the first exchange is summarized. The plan-only reply is old, the other is protected.
+    rows = list(map(json.loads, source.read_text().splitlines()))
+    for row in rows:
+        row['timestamp'] = '2026-04-01' + row['timestamp'][10:]
+        if row['payload'].get('type') == 'task_complete':
+            break
+    source.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+    summary = ROOT / (prefix + 'summary.md')
+    summary.write_text('## Week of Apr 1, 2026\n\nDISPLAY_SUMMARY')
+    ordinary = profile(source, prefix + 'ordinary')
+    rebuilt = profile(source, prefix + 'v3', '--summary-file', str(summary), script='chat_codex_v3.py')
+
+    def resume(label, path):
+        cold = setup(prefix + label)
+        (cold / 'sessions').mkdir()
+        shutil.copyfile(path, cold / 'sessions' / source.name)
+        with closing(Client(cold)) as client:
+            client.rpc('thread/resume', {'threadId': sid})
+            view = client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})
+            client.rpc('turn/start', {'threadId': sid, 'input': [{'type': 'text', 'text': 'CHECK_DISPLAY'}]})
+            assert client.wait('turn/completed')['params']['turn']['status'] == 'completed'
+            messages = [(i['role'], i['content']) for i in requests[-1]['input']
+                        if i.get('role') in ('user', 'assistant')
+                        and not i['content'][0].get('text', '').startswith('<environment_context>')]
+            return chat(view, ids=mode == 'paginated'), messages
+
+    original, messages = resume('control', source)
+    assert [v.strip() for k, v, _ in original if k == 'plan'] == ['# IMAGE_PLAN', '# TAIL_PLAN']
+    assert [(k, v) for k, v, _ in original if k.endswith('ReviewMode')] == [
+        ('enteredReviewMode', 'REVIEW_TARGET'), ('exitedReviewMode', 'REVIEW_RESULT')]
+    assert any(p['type'] == 'localImage' and p['path'] == str(image)
+               for k, v, _ in original if k == 'userMessage' for p in v)
+    assert any(p['type'] == 'input_image' for _, parts in messages for p in parts)
+    wire = json.dumps(messages)
+    assert all(marker in wire for marker in ('IMAGE_PLAN', 'TAIL_PLAN', '<user_action>', 'REVIEW_RESULT'))
+    cleaned, retained = resume('cleaned', ordinary)
+    assert cleaned == original, (mode, 'cleanup display', cleaned)
+    assert retained == messages, (mode, 'cleanup model input')
+    displayed, renewed = resume('rebuilt', rebuilt)
+    assert displayed[1:] == original[2:], (mode, 'v3 display', displayed)
+    assert renewed[1:] == messages[2:], (mode, 'v3 retained model input')
+    print(mode, 'PASS: image, plans and inline review after cleanup and v3', flush=True)
+
+
 def check_v3_reconstruction(mode):
     prefix = mode + '-v3-'
     paginated = mode == 'paginated'
@@ -561,20 +638,35 @@ def check_v3_reconstruction(mode):
 
     (work / 'AGENTS.md').write_text('V3_OLD_WORKSPACE')
     install(candidate.read_bytes())
-    new = [('user', 'V3_NEW'), ('assistant', 'ANSWER_V3_NEW')]
+    new = [('user', 'V3_NEW'), ('assistant', 'ANSWER_V3_NEW'),
+           ('user', 'V3_NEXT'), ('assistant', 'ANSWER_V3_NEXT')]
     with closing(Client(source_store)) as client:
         bare_resume(client)
         assert check_display(client, dialogue) == imported
-        turn(client, 'V3_NEW')
+        client.rpc('thread/shellCommand', {'threadId': sid, 'command': 'echo V3_SHELL'})
+        assert client.wait('turn/completed')['params']['turn']['status'] == 'completed'
+        request = turn(client, 'V3_NEW', collaborationMode=dict(plan, mode='default'))
+        shell, = [part['text'] for item in request['input'] if item.get('role') == 'user'
+                  for part in item['content'] if part['text'].startswith('<user_shell_command>')]
+        assert 'V3_SHELL' in shell
+        turn(client, 'V3_NEXT')
         appended = check_display(client, dialogue + new)[len(imported):]
     install(recovery_bytes(manifest))
     with closing(Client(source_store)) as client:
-        bare_resume(client)
+        resumed = client.rpc('thread/resume', {'threadId': sid})
+        assert resumed['collaborationMode']['mode'] == 'default'
         restored = client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})
         assert chat(restored, ids=paginated) == original_chat + appended
+        if paginated:
+            assert any(item.get('source') == 'userShell' and item['aggregatedOutput'].strip() == 'V3_SHELL'
+                       for t in restored['thread']['turns'] for item in t['items'])
         original = [('user', text) for text in old] + [('user', 'V3_BEFORE'), *dialogue[-2:]]
-        check_input(turn(client, 'V3_VERIFY'), original + new + [('user', 'V3_VERIFY')],
+        request = turn(client, 'V3_VERIFY')
+        check_input(request, original + [('user', shell)] + new + [('user', 'V3_VERIFY')],
                     [original_checkpoint], 'V3_OLD_WORKSPACE')
+        wire = json.dumps(request['input'])
+        assert wire.count('<collaboration_mode># Collaboration Mode: Default') == 1
+        assert wire.index('# Plan Mode') < wire.index('# Collaboration Mode: Default')
     print(mode, 'PASS: v3 dialogue, display, settings, setup, tools, remote compaction, cold resume and recovery', flush=True)
 
 
@@ -631,6 +723,7 @@ try:
         assert candidate.read_bytes() == repeat.read_bytes(), 'cleanup is not idempotent'
         assert model_records(candidate) == original_model, 'active checkpoint/model records changed'
 
+        check_native_display(mode)
         check_v3_reconstruction(mode)
         if mode == 'legacy':  # Historical summaries without native turn wrappers.
             extension_source = ROOT / 'extension-source.jsonl'

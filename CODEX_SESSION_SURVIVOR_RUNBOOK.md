@@ -46,12 +46,13 @@ python3 chat_codex_session.py "$TARGET" --output-root "$RUN" --show-summary
 
 4. Use the paths printed by the script. Require all of these before replacement:
    - the manifest exists; it is the completion seal
-   - the candidate preserves all surviving user and assistant dialogue in order
+   - dialogue remains in order, except for exchanges deliberately replaced by v3 summaries
    - the live source hash still equals `manifest.source.sha256`
    - candidate hash and line count equal `manifest.result`
    - candidate parses line by line as JSON
    - its first row retains the target session ID
-   - existing authored summary rows remain
+   - earlier authored summaries remain unless explicitly consolidated with
+     `--replace-summaries`; check each replacement against the intended dates
    - for ordinary cleanup, the latest surviving native checkpoint payload is unchanged, including all messages, encrypted memory and paired metadata
 5. Keep the full original in the run's `original/` tree. Copy the candidate to a
    temporary file beside the live target, validate it again, then rename it over
@@ -69,7 +70,9 @@ index **after replacement and before resuming**. The report/manifest and
 `--show-summary` output flag this as
 `display_index_reset_required_after_swap`. The CLI caches byte positions, so
 even a correct replacement file can otherwise leave a stale display index.
-This applies to every paginated replacement, including repeated cleanup.
+Reset it after every paginated replacement, including repeated cleanup.
+Codex can open without an error and still show the old conversation while
+the model receives the new one. This can also happen when the file grows.
 
 **Rolling back?** Keep `MANIFEST` pointing to the original cleanup manifest
 for the file ID check. Before restoring the original, set `RUN` to a new

@@ -15,7 +15,7 @@ from typing import Any
 
 from artifact_publish import OUTPUTS, publish_candidate, validate_jsonl_bytes
 from chat_codex_session import (SESSION_ROOT, dialogue_rows, latest_session, message_text_parts,
-                                relative_output_path, split_session_objects)
+                                relative_output_path, split_session_objects, turn_start_timestamp)
 from codex_safety import V3_PROFILE, codex_history_mode, core_format_warnings, display_index_id, validate_paginated
 from lineage import describe_lineage
 
@@ -126,7 +126,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--show-lineage",
         action="store_true",
-        help="Print lineage for source session and exit.",
+        help="Show provenance markers written by the retired Codex cleaner and exit.",
     )
     return parser.parse_args()
 
@@ -152,7 +152,7 @@ def dt_to_iso_z(dt: datetime) -> str:
 
 def extract_turn_info(turn: list[dict[str, Any]], fallback_dt: datetime) -> OldUnit:
     dts = [dt for row in turn if (dt := parse_iso_timestamp(row.get("timestamp")))]
-    start_dt = dts[0] if dts else fallback_dt
+    start_dt = parse_iso_timestamp(turn_start_timestamp(turn)) or (dts[0] if dts else fallback_dt)
     end_dt = max(dts, default=start_dt)
     return OldUnit(
         rows=turn,
@@ -612,15 +612,11 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         raise SystemExit("Parsed summary mappings were not inserted exactly once.")
 
     if paginated:
-        # Settings moved to the header. Keep surviving positions where possible,
-        # and start future appends beyond the backup's last row for recovery.
-        previous = -1
+        # V3 rewrites the timeline. Keep future appends beyond the backup for recovery.
         last = records[-1]["ordinal"]
-        for row in out_rows:
-            moved = row["payload"].get("type") == "thread_settings_applied"
-            previous = max(previous + 1, 0 if moved else row.get("ordinal", 0))
-            row["ordinal"] = previous
-        out_rows[-1]["ordinal"] = max(previous, last)
+        for position, row in enumerate(out_rows):
+            row["ordinal"] = position
+        out_rows[-1]["ordinal"] = max(len(out_rows) - 1, last)
         validate_paginated(out_rows)
 
     compacted_bytes = b"".join(

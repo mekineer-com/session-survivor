@@ -36,11 +36,16 @@ def recovery_bytes(manifest: dict) -> bytes:
         last = original.rfind(b"\n", 0, -1) + 1
         ordinal = json.loads(original[last:])["ordinal"]
     suffix = live[len(candidate):]
-    # V3 emits initial setup and a matching baseline. Skip both so Codex
-    # computes changes against the restored version, not the discarded one.
-    setup = manifest.get("profile") == V3_PROFILE and any(
-        json.loads(line)["type"] in {"turn_context", "compacted"} for line in BytesIO(original)
-    )
+    # Compare against the restored baseline, not the setup regenerated after v3.
+    setup = plan_baseline = False
+    if manifest.get("profile") == V3_PROFILE:
+        for line in BytesIO(original):
+            row = json.loads(line)
+            if row["type"] == "turn_context":
+                setup = True
+                plan_baseline = (row["payload"].get("collaboration_mode") or {}).get("mode") == "plan"
+            elif row["type"] == "compacted":
+                setup = True
     kept = []
     for line in suffix.splitlines(keepends=True):
         row = json.loads(line)
@@ -52,9 +57,15 @@ def recovery_bytes(manifest: dict) -> bytes:
             if type(row.get("ordinal")) is not int or row["ordinal"] <= ordinal:
                 raise SystemExit("Appended records overlap the original; stop recovery.")
             ordinal = row["ordinal"]
+        if row["type"] == "turn_context":
+            # A fresh Default context omits the mode. Keeping even the second
+            # one masks Plan and stops Codex sending the Default instructions.
+            plan_baseline = plan_baseline and not row["payload"].get("collaboration_mode")
+            if setup or plan_baseline:
+                setup = False
+                continue
         if setup:
-            if row["type"] in {"world_state", "turn_context"}:
-                setup = row["type"] != "turn_context"
+            if row["type"] == "world_state":
                 continue
             if row["type"] == "response_item":
                 payload = row["payload"]
@@ -65,7 +76,6 @@ def recovery_bytes(manifest: dict) -> bytes:
                 if (payload.get("role") == "user" and kinds
                         and set(kinds) <= {"agents_md.instructions", "environments.environment_context"}):
                     continue
-                setup = False
         kept.append(line)
     return original + b"".join(kept)
 
@@ -104,13 +114,17 @@ def display_index_id(source: Path, *, recovery: bool = False) -> str:
     source = source.resolve()
     store = next((p.parent for p in source.parents if p.name in ("sessions", "archived_sessions")), None)
     meta = _rollout_header(source)
+    if not meta.get("id"):
+        raise SystemExit("Missing paginated session ID.")
     sid = str(UUID(meta["id"]))
-    if store is None or not source.name.startswith("rollout-"):
-        if meta.get("history_base"):
-            raise SystemExit("Check a linked rollout in its original Codex store, not a detached copy.")
+    named = source.name.startswith("rollout-")
+    if meta.get("history_base") and (store is None or not named):
+        raise SystemExit("Check a linked rollout in its original Codex store, not a detached copy.")
+    if not named or (store is None and f"{sid}_" not in source.stem):
         return sid
-
     index_id = str(UUID(source.stem[-36:]))
+    if store is None:
+        return index_id
     bases = {}
     for directory in (store / "sessions", store / "archived_sessions"):
         for path in directory.rglob("rollout-*.jsonl*"):
@@ -168,6 +182,8 @@ def validate_paginated(records: list[dict]) -> None:
             )
         previous = ordinal
         payload = row.get("payload", {})
+        if row.get("type") == "event_msg" and not isinstance(payload, dict):
+            raise SystemExit(f"Invalid event payload at line {index}")
         if (row.get("type") == "event_msg" and payload.get("type") == "item_completed"
                 and not isinstance(payload.get("item"), dict)):
             raise SystemExit(f"Invalid canonical item at line {index}")

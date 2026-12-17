@@ -11,7 +11,7 @@ from itertools import groupby
 
 from artifact_publish import OUTPUTS
 from chat_codex_session import (SESSION_ROOT, dialogue_rows, latest_session, message_text_parts,
-                                relative_output_path, split_session_objects)
+                                relative_output_path, split_session_objects, turn_start_timestamp)
 from codex_safety import display_index_id
 
 DEFAULT_OUTPUT_ROOT = OUTPUTS / "codex-summary-source"
@@ -67,7 +67,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def parse_ts(ts: str) -> datetime | None:
+def parse_ts(ts: str | None) -> datetime | None:
     if not ts:
         return None
     value = ts.replace("Z", "+00:00")
@@ -95,10 +95,10 @@ def collect_rows(source: pathlib.Path) -> list[ChatRow]:
             meta = obj["payload"]
             if meta.get("history_base"):
                 raise SystemExit("Cannot export a linked history one file at a time.")
-            if meta.get("history_mode") == "paginated" and meta.get("id"):
+            if meta.get("history_mode") == "paginated":
                 display_index_id(source)
     for turn_id, turn in enumerate([header, *turns]):
-        turn_start = parse_ts(turn[0].get("timestamp")) if turn_id else None
+        turn_start = parse_ts(turn_start_timestamp(turn)) if turn_id else None
         for obj in dialogue_rows(turn):
             if obj["type"] != "response_item":
                 continue

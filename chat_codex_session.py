@@ -76,7 +76,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--show-lineage",
         action="store_true",
-        help="Print lineage/provenance information for the input session and exit.",
+        help="Show provenance markers written by the retired Codex cleaner and exit.",
     )
     return parser.parse_args()
 
@@ -236,10 +236,23 @@ def rewind_context(content: Any) -> bool:
     ))
 
 
-def is_display_item(row: dict[str, Any]) -> bool:
+LEGACY_DISPLAY_EVENTS = ("user_message", "agent_message", "entered_review_mode", "exited_review_mode")
+
+
+def display_item_types(paginated: bool) -> tuple[str, ...]:
+    # Legacy uses events for messages and reviews, but plans are completed items in both modes.
+    if not paginated:
+        return ("Plan",)
+    return ("UserMessage", "AgentMessage", "ContextCompaction", "Plan", "EnteredReviewMode", "ExitedReviewMode")
+
+
+def is_display_item(row: dict[str, Any], *, paginated: bool = True) -> bool:
+    if row["type"] != "event_msg":
+        return False
     payload = row["payload"]
-    return (row["type"] == "event_msg" and payload.get("type") == "item_completed"
-            and payload.get("item", {}).get("type") in {"UserMessage", "AgentMessage", "ContextCompaction"})
+    if payload.get("type") == "item_completed":
+        return payload.get("item", {}).get("type") in display_item_types(paginated)
+    return not paginated and payload.get("type") in LEGACY_DISPLAY_EVENTS
 
 
 def is_thread_settings(row: dict[str, Any]) -> bool:
@@ -268,7 +281,7 @@ def dialogue_rows(turn: list[dict[str, Any]], *, paginated: bool = False) -> lis
     kept = []
     for row in turn:
         payload = row["payload"]
-        if paginated and is_display_item(row):
+        if is_display_item(row, paginated=paginated):
             kept.append(row)
         elif row["type"] == "session_meta" or (row["type"] == "event_msg" and payload["type"] in {
             "task_started", "task_complete", "turn_aborted", "user_message", "agent_message", "context_compacted",
@@ -346,6 +359,10 @@ def trim_rewind_context(turns: list[list[dict[str, Any]]]) -> None:
         turns.pop()
 
 
+def turn_start_timestamp(turn: list[dict[str, Any]]) -> str | None:
+    return next((r.get("timestamp") for r in turn if turn_boundary_type(r) == "task_started"), None)
+
+
 def split_session_objects(
     records: Iterable[dict[str, Any]], *, apply_rewinds: bool
 ) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]], int]:
@@ -354,12 +371,14 @@ def split_session_objects(
     turns: list[list[dict[str, Any]]] = []
     withdrawn = 0
     last_state = {}
+    restored_contexts = set()
     for obj in records:
         event = obj.get("payload", {}) if obj.get("type") == "event_msg" else {}
         if obj.get("type") == "turn_context" or is_thread_settings(obj):
             # Preserve their relative order if the turn itself is withdrawn.
-            last_state.pop(obj["type"], None)
-            last_state[obj["type"]] = obj
+            key = (obj["type"], event.get("thread_id"))
+            last_state.pop(key, None)
+            last_state[key] = obj
         if apply_rewinds and event.get("type") == "thread_rolled_back":
             count = event.get("num_turns")
             if type(count) is not int or count < 1:
@@ -377,28 +396,44 @@ def split_session_objects(
                         # An initial shell command is a turn, but not a counted prompt.
                         at_first_prompt = True
                         prior = turns[-1] if turns else header
-                        prior.extend(row for row in turn[:offsets[0]] if row["type"] != "event_msg")
+                        prior.extend(row for row in turn[:offsets[0]]
+                                     if row["type"] != "event_msg" or is_thread_settings(row))
                     continue
                 # The undo stops mid-turn. Keep its earlier messages but not the withdrawn answer.
                 kept = turn[:offsets[-count]]
                 for row in turn[offsets[-count]:]:
-                    if turn_boundary_type(row) == "task_complete":
+                    if is_thread_settings(row) or row["type"] == "turn_context":
+                        kept.append(row)
+                        if row["type"] == "turn_context":
+                            restored_contexts.add(id(row))
+                    elif turn_boundary_type(row) == "task_complete":
                         kept.append(dict(row, payload=dict(row["payload"], last_agent_message=None)))
-                        break
                 turns.append(kept)
                 break
             if not at_first_prompt:
                 trim_rewind_context(turns)
             # Rewind withdraws dialogue, not settings. Restore them before any
             # later turns so paginated records stay in their original order.
-            if turns:
-                for latest in last_state.values():
-                    if not any(row is latest for row in chain(header, chain.from_iterable(reversed(turns)))):
-                        turns[-1].append(latest)
+            for latest in last_state.values():
+                if not any(row is latest for row in chain(header, chain.from_iterable(reversed(turns)))):
+                    (turns[-1] if turns else header).append(latest)
+                    if latest["type"] == "turn_context":
+                        restored_contexts.add(id(latest))
             continue
         if event.get("type") == "task_started":
-            turns.append([])
+            # Codex writes the review entry before its task_started. It belongs
+            # to the review even when v3 summarizes the preceding exchange.
+            prior = turns[-1] if turns else header
+            last = prior[-1]["payload"] if prior and prior[-1]["type"] == "event_msg" else {}
+            review = (last.get("type") == "entered_review_mode" or
+                      (last.get("type") == "item_completed" and last.get("item", {}).get("type") == "EnteredReviewMode"))
+            turns.append([prior.pop()] if review else [])
         (turns[-1] if turns else header).append(obj)
+    if restored_contexts:
+        # A subsequent turn can supersede the context rescued from an undo.
+        restored_contexts.discard(id(last_state[("turn_context", None)]))
+        for rows in chain([header], turns):
+            rows[:] = [r for r in rows if id(r) not in restored_contexts]
     return header, turns, withdrawn
 
 
@@ -480,16 +515,11 @@ def compact_chat_records(
         if keep_setup and obj.get("type") in {"world_state", "turn_context"}:
             compacted.append(obj)
             continue
-        if (not paginated and obj.get("type") == "event_msg" and isinstance(payload, dict)
-                and payload.get("type") in {"user_message", "agent_message"}):
+        if is_display_item(obj, paginated=paginated):
             compacted.append(obj)
             state["kept_old_display_events"] += 1
             if payload["type"] == "user_message":
                 state["kept_old_user_message_events"] += 1
-            continue
-        if paginated and is_display_item(obj):
-            compacted.append(obj)
-            state["kept_old_display_events"] += 1
             continue
 
         if obj.get("type") != "response_item":
@@ -604,7 +634,9 @@ def compact_old_turn(
         rows.append(closing_task_complete(turn, state))
 
     events = {obj["payload"].get("type") for obj in rows if obj.get("type") == "event_msg"}
-    if {"user_message", "agent_message"} <= events:
+    # Plan is the only legacy completion we keep. Don't replay its raw markup as a second reply.
+    has_reply = "agent_message" in events or "item_completed" in events
+    if "user_message" in events and has_reply:
         return rows
 
     # Only guess what is human dialogue when reconstructing missing legacy events.
@@ -642,7 +674,7 @@ def compact_old_turn(
             obj.get("type") == "event_msg" and obj.get("payload", {}).get("type") == "context_compacted"
         ) for obj in turn
     )
-    if agent is not None and not compaction_only and "agent_message" not in events:
+    if agent is not None and not compaction_only and not has_reply:
         payload = agent["payload"]
         event = {
             "type": "event_msg",
@@ -733,7 +765,7 @@ def main() -> int:
     meta = next((obj["payload"] for obj in records if obj.get("type") == "session_meta"), {})
     history_mode = codex_history_mode(records)
     paginated = history_mode == "paginated"
-    index_id = display_index_id(source) if paginated and meta.get("id") else None
+    index_id = display_index_id(source) if paginated else None
     if paginated:
         validate_paginated(records)
 
@@ -814,7 +846,6 @@ def main() -> int:
     kept_boundaries = ["task_started", "task_complete", "context_compacted"] + (["turn_aborted"] if paginated else [])
     dropped_events = [] if paginated else ["turn_aborted"]
     synthetic_events = [] if paginated else ["user_message", "agent_message"]
-    display_types = ["UserMessage", "AgentMessage", "ContextCompaction"] if paginated else []
 
     reset_index = paginated and compacted_sha256 != original_sha256
     report = {
@@ -843,7 +874,8 @@ def main() -> int:
             "chat_history_kept_boundary_event_types": kept_boundaries,
             "chat_history_dropped_event_types": dropped_events,
             "chat_history_synthetic_event_types": synthetic_events,
-            "chat_history_kept_display_item_types": display_types,
+            "chat_history_kept_display_item_types": display_item_types(paginated),
+            "chat_history_kept_display_event_types": [] if paginated else LEGACY_DISPLAY_EVENTS,
             "display_index_reset_required_after_swap": reset_index,
             "display_index_id": index_id,
         },

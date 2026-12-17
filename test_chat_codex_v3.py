@@ -88,16 +88,41 @@ class ChatCodexV3Test(unittest.TestCase):
             rows = [{"type": "session_meta", "payload": meta}, *map(json.loads, source.read_text().splitlines())]
             for n, row in enumerate(rows):
                 row["ordinal"] = n
-            for problem in ("ordinal", "linked"):
-                if problem == "ordinal":
-                    rows[-1]["ordinal"] = 1
-                else:
-                    rows[-1]["ordinal"] = len(rows)
-                    meta["history_base"] = {"thread_id": "earlier"}
+            for problem, header, last in (
+                ("ordinal", meta, 1),
+                ("session ID", {"history_mode": "paginated"}, len(rows)),
+                ("Cannot rebuild a linked history", dict(meta, history_base={"thread_id": "earlier"}), len(rows)),
+            ):
+                rows[0]["payload"] = header
+                rows[-1]["ordinal"] = last
                 source.write_text("".join(json.dumps(row) + "\n" for row in rows))
                 with self.assertRaisesRegex(SystemExit, problem):
                     run(args)
                 self.assertFalse(Path(args.output_root).exists())
+
+    def test_detached_revert_keeps_the_file_id_for_the_display_reset(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, _, args = fixture(Path(directory))
+            sid = "12345678-1234-4321-8123-123456789012"
+            file_id = "98765432-1234-4321-8123-123456789012"
+            rows = [{"type": "session_meta", "payload": {"id": sid, "history_mode": "paginated"}},
+                    *map(json.loads, source.read_text().splitlines())]
+            detached = source.with_name(f"rollout-2026-05-08T01-00-00-{sid}_{file_id}.jsonl")
+            detached.write_text("".join(json.dumps(dict(r, ordinal=i)) + "\n" for i, r in enumerate(rows)))
+            args.session = str(detached)
+            self.assertEqual(run(args)["policy"]["display_index_id"], file_id)
+
+    def test_review_across_midnight_uses_the_review_turn_date(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, _, args = fixture(Path(directory))
+            rows = list(map(json.loads, source.read_text().splitlines()))
+            marker = {"type": "event_msg", "timestamp": "2026-05-01T23:59:59Z",
+                      "payload": {"type": "entered_review_mode", "turn_id": "review"}}
+            rows.insert(4, marker)
+            source.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            self.assertEqual(collect_rows(source)[-1].turn_start.day, 8)
+            candidate = Path(run(args)["compacted_copy"])
+            self.assertIn(marker, list(map(json.loads, candidate.read_text().splitlines())))
 
     def test_infer_new_year_before_validating_leap_day(self):
         weeks = parse_weekly_summaries("## Week of Dec 28-Jan 3\n\nA\n## Week of Feb 28-29\n\nB", 2027)
@@ -469,6 +494,8 @@ class ChatCodexV3Test(unittest.TestCase):
             self.assertEqual((output / "INDEX.md").read_bytes(), before)
 
     def test_recovery_has_one_setup_and_preserves_later_work(self):
+        shell = (b'{"type":"response_item","payload":{"type":"message","role":"user",'
+                 b'"content":"<user_shell_command>echo first</user_shell_command>"}}\n')
         setup = (b'{"type":"response_item","payload":{"type":"additional_tools","role":"developer"}}\n'
                  b'{"type":"world_state","payload":{"full":true}}\n'
                  b'{"type":"turn_context","payload":{"multi_agent_version":"v2"}}\n')
@@ -481,8 +508,24 @@ class ChatCodexV3Test(unittest.TestCase):
                 original = source.read_bytes()
                 report = run(args)
                 manifest = json.loads(Path(report["manifest_path"]).read_text())
-                source.write_bytes(Path(report["compacted_copy"]).read_bytes() + setup + later)
-                self.assertEqual(recovery_bytes(manifest), original + (b"" if existing else setup) + later)
+                source.write_bytes(Path(report["compacted_copy"]).read_bytes() + shell + setup + later)
+                self.assertEqual(recovery_bytes(manifest), original + shell + (b"" if existing else setup) + later)
+
+    def test_recovery_preserves_plan_baseline_until_explicit_mode_change(self):
+        plan = b'{"type":"turn_context","payload":{"collaboration_mode":{"mode":"plan"}}}\n'
+        default = b'{"type":"turn_context","payload":{"model":"example"}}\n'
+        first = b'{"type":"response_item","payload":{"role":"user","type":"message","content":"one"}}\n'
+        second = first.replace(b"one", b"two")
+        for baseline, retained in ((plan, b""), (plan + default, default)):
+            with self.subTest(baseline=baseline), tempfile.TemporaryDirectory() as directory:
+                source, _, args = fixture(Path(directory))
+                original = baseline + source.read_bytes()
+                source.write_bytes(original)
+                report = run(args)
+                manifest = json.loads(Path(report["manifest_path"]).read_text())
+                candidate = Path(report["compacted_copy"]).read_bytes()
+                source.write_bytes(candidate + default + first + default + second + plan)
+                self.assertEqual(recovery_bytes(manifest), original + first + retained + second + plan)
 
     def test_export_preserves_corrections_and_assistant_only_replies_in_source_order(self):
         with tempfile.TemporaryDirectory() as directory:
