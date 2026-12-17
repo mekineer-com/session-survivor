@@ -4,6 +4,7 @@ from collections import defaultdict
 from types import SimpleNamespace
 
 from claude_records import compact_record, compact_tool_use_result, validate_claude_records
+from test_claude_chat_preservation import candidate, checkpoint
 
 
 def row(kind, uuid, parent, content):
@@ -12,6 +13,90 @@ def row(kind, uuid, parent, content):
 
 
 class ClaudeRecordPreservationTest(unittest.TestCase):
+    def test_result_across_compaction_requires_a_carried_call(self):
+        u = row("user", "u", None, "Check")
+        a = row("assistant", "a", "u", [{"type": "tool_use", "id": "read"}])
+        result = row("user", "r", "s", [{"type": "tool_result", "tool_use_id": "read", "content": "ok"}])
+        done = row("assistant", "z", "r", "Checked")
+        for shape in ("list", "segment", "both"):
+            records = [u, a, *checkpoint("a", ["a"], shape=shape), result, done]
+            output, _ = candidate(records, 0)
+            self.assertEqual([r["uuid"] for r in output], ["u", "cb-s", "s", "z"])
+            self.assertNotIn("preservedMessages", output[1]["compactMetadata"])
+            self.assertNotIn("preservedSegment", output[1]["compactMetadata"])
+        with self.assertRaisesRegex(ValueError, "parent chain"):
+            candidate([u, a, *checkpoint("a", []), result, done], 0)
+
+    def test_result_awaiting_continuation_is_not_a_finished_exchange(self):
+        u = row("user", "u", None, "Read both")
+        a = row("assistant", "a", "u", [{"type": "tool_use", "id": "one"}])
+        b = row("assistant", "b", "a", [{"type": "tool_use", "id": "two"}])
+        a["message"]["id"] = b["message"]["id"] = "batch"
+        r = row("user", "r", "a", [{"type": "tool_result", "tool_use_id": "one", "content": "first"}])
+        for source in ([u, a, r], [u, a, b, r]):
+            for n in (0, 1):
+                with self.subTest(n=n, parallel=b in source), self.assertRaisesRegex(ValueError, "unfinished|without a result"):
+                    candidate(source, n)
+
+    def test_ordinary_rewind_records_survive_and_literal_summary_stays_a_prompt(self):
+        literal = "This session is being continued from a previous conversation that ran out of context.\n\nSummary:\nExplain?"
+        snap = {"type": "file-history-snapshot", "messageId": "u", "snapshot": {"messageId": "u"}}
+        delta = {"type": "file-history-delta", "messageId": "u", "snapshotMessageId": "u"}
+        records = [row("user", "old", None, "Earlier"), *checkpoint("old", []),
+                   row("user", "u", "s", literal), snap, delta, row("assistant", "a", "u", "Answer")]
+        for _ in range(2):
+            records, _ = candidate(records, 0)
+            self.assertIn(snap, records)
+            self.assertIn(delta, records)
+            prompt = next(r for r in records if r.get("uuid") == "u")
+            self.assertFalse(prompt.get("isCompactSummary"))
+            self.assertEqual(prompt["parentUuid"], "s")
+
+    def test_wide_retention_does_not_restore_obsolete_replay_maps(self):
+        records = [row("user", "u", None, "Start"), row("assistant", "a", "u", "First"),
+                   *checkpoint("a", ["a"], summary="old"), row("user", "v", "old", "Next"),
+                   row("assistant", "b", "v", "Second"), *checkpoint("b", ["b"])]
+        output, _ = candidate(records, 4)
+        self.assertEqual([r["uuid"] for r in output if r.get("subtype") == "compact_boundary"], ["cb-s"])
+        self.assertEqual(candidate(output, 4)[0], output)
+
+    def test_unfinished_tool_is_not_a_completed_task(self):
+        records = [row("user", "u", None, "Inspect"),
+                   row("assistant", "a", "u", [{"type": "tool_use", "id": "read"}])]
+        with self.assertRaisesRegex(ValueError, "without a result"):
+            candidate(records, 0)
+
+    def test_preserve_tool_question_and_answer_not_ordinary_reads(self):
+        records = [row("user", "u", None, "Choose a river"),
+                   row("assistant", "a", "u", [
+                       {"type": "tool_use", "name": "AskUserQuestion", "id": "ask", "input": {"question": "Which?"}},
+                       {"type": "tool_use", "name": "Read", "id": "read"}]),
+                   row("user", "r", "a", [{"type": "tool_result", "tool_use_id": "ask", "content": "Amazon" * 100},
+                                         {"type": "tool_result", "tool_use_id": "read", "content": "Old map"}]),
+                   row("assistant", "reply", "r", "Selected")]
+        cleaned, _ = candidate(records, 0)
+        for before, after in zip(records[1:3], cleaned[1:3], strict=True):
+            self.assertEqual(after["message"]["content"], before["message"]["content"][:1])
+        detailed, _ = candidate(records, 1)
+        self.assertEqual(detailed[2]["message"]["content"][0], records[2]["message"]["content"][0])
+
+    def test_carried_reply_keeps_history_reference_not_thinking(self):
+        reply = row("assistant", "a", "u", [{"type": "thinking", "thinking": "fixture", "signature": "dummy"},
+                                             {"type": "text", "text": "River"}])
+        snap = {"type": "file-history-snapshot", "messageId": "a", "snapshot": {"messageId": "a"}}
+        delta = {"type": "file-history-delta", "messageId": "a", "snapshotMessageId": "a"}
+        records = [row("user", "u", None, "Select"), reply, snap, delta, *checkpoint("a", ["a"])]
+        output, _ = candidate(records, 0)
+        self.assertEqual(output[1]["message"]["content"], [{"type": "text", "text": "River"}])
+        self.assertEqual(output[2:4], [snap, delta])
+
+    def test_omitted_media_keeps_initial_user_role(self):
+        records = [row("user", "u", None, [{"type": "image", "source": "fixture"}]),
+                   row("assistant", "a", "u", "This is a river.")]
+        cleaned, _ = candidate(records, 0)
+        self.assertEqual(cleaned[0]["type"], "user")
+        self.assertIn("omitted", cleaned[0]["message"]["content"])
+
     def test_agent_settings_are_preserved_unchanged(self):
         for selection in ("fictional-alpha", "fictional-beta", ""):
             record = {"type": "agent-setting", "agentSetting": selection,

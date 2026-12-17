@@ -1,8 +1,9 @@
 # Claude Code Session Format and Recovery
 
-Verified through 2026-10-19 against Claude Code 2.1.280, the installed loader, and a
-closed-session fork restoration. This is a format/recovery reference, not a
-generic merger or a guarantee that later versions keep the same contract.
+Claude Code can read records from before the latest compaction for two
+different reasons: to restore messages it left out of the summary and to
+restore session state. The resume tests below used 2.1.322. The earlier
+fork recovery and agent identity tests used 2.1.280.
 
 ## Storage Is More Than One Transcript
 
@@ -19,6 +20,92 @@ No SQLite session database or project `sessions-index.json` was present in
 this inspected installation. Do not apply Codex's SQLite/timestamp procedure
 to Claude or assume an index exists. Verify the installed version's storage.
 Anthropic documents the [background-state locations](https://code.claude.com/docs/en/agent-view#where-state-is-stored).
+
+## Ordinary Cleanup
+
+Use [chat_claude_session.py](chat_claude_session.py) after finishing a task
+and [stopping Claude](#closed-means-no-process). It shrinks the session file
+without asking a model to write a new summary.
+
+The default (`--safe-tail-turns 0`) removes ordinary tool exchanges even
+from the last turn. A positive count keeps trimmed tool detail for that
+many recent turns. A turn starts with a user prompt. A queued follow-up
+stored as an attachment, Claude's slash commands following a command caveat,
+tool results, summaries and recognized task notifications don't start turns.
+Compaction replay is independent of this count.
+
+| Record | What ordinary cleanup does |
+| --- | --- |
+| Conversation | Keeps the selected dialogue text and existing summary text without shortening it. Keeps disconnected archives separately. Abandoned replies after a rewind remain in the backup. |
+| Identity | Keeps custom and generated titles, ordered agent selections, session and message IDs, and assistant model information. |
+| Compaction | Keeps the latest boundary and reconnects its summary and surviving carried messages in replay order. Older summaries remain as archival roots. |
+| Tools and thinking | Removes thinking and completed tool pairs, including those on the replay list. Keeps interactive questions and answers. With explicit detail, long string results are shortened (default 400 characters); list-form message results stay intact. |
+| Follow-ups | Converts queued human prompts to user dialogue outside the detailed turns. A prompt can lack both `humanTurn` and `origin`. |
+| Attachments and rewind | Keeps backup references for retained messages. Actual backup files live separately. Outside detailed turns, removes embedded media and marks a media-only user prompt so the reply does not appear first. |
+
+The cleaner refuses unfinished tool exchanges. It cannot tell whether a
+completed answer was the end of the task. Resume the original for ongoing work.
+
+## What Reaches Claude on Resume
+
+Both manual and automatic compaction can leave messages unsummarized.
+The compact boundary lists which earlier messages to carry forward.
+The reader attaches those messages **after** the summary,
+then follows the conversation forward. Dropping the boundary can therefore
+lose an exchange from working memory without deleting its text from disk.
+See [Anthropic's resume description](https://code.claude.com/docs/en/sessions#what-a-resumed-session-restores).
+
+**Repair checks (Aster, 2026-12-16).** With 2.1.322 and fictional sessions
+written by the CLI, we checked the first resumed request immediately after
+manual compaction, after a later prompt, with a queued follow-up during
+parallel reads, after another turn, and by renamed title. The default
+preserved the dialogue markers in order and removed the completed reads.
+In a separate terminal check we saw the carried reply, expanded summary
+and later exchange, and the follow-up in its original position.
+
+**Earlier failures at `40044f3` (before the repair).** Each run used a
+fresh home and a localhost Messages API, as in
+[the backup probe](probe_backup_resume.py). We compared the marked content
+in the first model request from the original and cleaned fictional transcripts,
+not the stub's reply. We also created a fresh transcript with the installed
+CLI and verified its first exchange survived cleanup and resume.
+
+| Fictional case | Observed on native resume |
+| --- | --- |
+| Plain boundary, no carried messages | Summary and subsequent dialogue reached the model before and after cleanup. Earlier ordinary conversation did not. |
+| Earlier question and reply carried forward, then one new exchange | Original: summary, carried pair, new pair. Default cleanup: summary and new pair only. The carried text was still in the file. Both explicit lists and linked segments showed this loss. |
+| Manual `/compact` written by 2.1.322 in print mode | The command row followed the boundary and counted as a new turn. Default cleanup dropped the boundary. The carried reply was missing from the resumed request, even without a later prompt. |
+| Constructed boundary without a command or later prompt | The boundary remained in the last turn. Carried dialogue survived, but a long tool result was shortened. This fixture did not model manual `/compact`. |
+| Delete only unlisted old dialogue, or only the replay map | Deleting the unlisted pair left the requested message markers unchanged. Removing the map alone lost the carried messages. Keeping the map and removing a complete tool pair from both map and transcript retained the other markers. |
+| Follow-up sent via stream JSON while two reads were pending | Claude linked it to the last result on the active chain. Default cleanup kept the follow-up in the newest turn and removed it once another turn followed. |
+| Constructed parallel cases | Both ordinary results survived. Adding text to the off-chain result lost that entire result and its text; the unmatched call stayed in the file but not the request. A queued attachment placed there also disappeared. Neither unusual arrangement was established in CLI-written sessions. |
+| Older image-only prompt | Original request contained the image; cleaned request did not. |
+| Latest `ai-title` before the retained turns, no custom title | Resume by title worked before cleanup and failed afterward. Resume by session ID still worked. A later title inside the retained records is not removed by this rule. |
+
+The earlier matrix covers local JSONL and `--bare --resume` with `-p`, not the
+interactive history viewer, actual rewind, background reattachment or
+provider billing. A larger turn count is not a general fix: turns do not
+necessarily line up with compaction, and branch selection runs first.
+
+## State Outside the Conversation
+
+The 2.1.322 reader builds separate indexes for messages and other state.
+Its file compactor has its own retention policy. The fact that a row does
+not reach the model is not sufficient evidence that it can be discarded.
+
+| Preserve or investigate separately | Reason |
+| --- | --- |
+| Titles, agent settings, agent names and colors, tags, relocation | Lookup, identity and session selection use metadata outside the message chain. |
+| Replay references, tool IDs and message IDs | Reconstruct carried messages and parallel results. A required reference must resolve to the right content, not merely an existing ID. |
+| File snapshots, deltas and backups | Rewind needs more than dialogue. Native compaction can retain matching snapshots and deltas for carried messages. |
+| Fork references, sidechains, redirects and bridge state | Other readers can load an earlier parent or another file. The foreground conversation is not the only consumer. |
+| Session owner, modes, history suppression, worktree and memory settings | Some are independent session settings; others record changes over time. Do not infer permission behavior from a print-mode test. |
+| Tool discovery, prompt snapshots and content replacements | Can affect which instructions, tools or previous results are restored. A copy of a result in `toolUseResult` is not the same as its message block. |
+
+Start with proven duplicate fields, not whole record types. Normal task-end
+cleanup deliberately trades old tool detail for space. Preserve original
+human input and selected dialogue independently of that choice. See
+[replay and ancestry](#imported-history-and-cleanup-loss) for the reference rules.
 
 ## Native Record Contract
 
@@ -102,7 +189,7 @@ instructions on an existing session, not just resuming one created with them.
 This is launch configuration, not a reason to edit history or keep bulky snapshots.
 
 The runnable probe and configuration findings are documented in
-`~/gemini-cli/_research/claude-main-agent-memory.md`. All probe data is fictional,
+`~/gemini-cli/_research/context-management/claude-main-agent-memory.md`. All probe data is fictional,
 with isolated homes and a localhost API; no real auth or model quota was used.
 Official configuration reference:
 [persistent agent memory](https://code.claude.com/docs/en/sub-agents#enable-persistent-memory).

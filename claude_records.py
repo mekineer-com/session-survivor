@@ -85,7 +85,7 @@ def compact_message_content(item: dict[str, Any], args: argparse.Namespace, stat
     out = copy.deepcopy(item)
     item_type = out.get("type")
 
-    if item_type == "tool_result":
+    if item_type == "tool_result" and item.get("tool_use_id") not in getattr(args, "questions", ()):
         content = out.get("content")
         if isinstance(content, str):
             compacted, changed = shorten(content, args.max_tool_output_chars, TOOL_OUTPUT_PLACEHOLDER)
@@ -107,7 +107,7 @@ def compact_record(obj: dict[str, Any], args: argparse.Namespace, state: dict[st
             if isinstance(content, list):
                 compacted_content: list[Any] = []
                 for entry in content:
-                    if isinstance(entry, dict) and entry.get("type") == "thinking":
+                    if isinstance(entry, dict) and entry.get("type") in ("thinking", "redacted_thinking"):
                         state["thinking_blocks_removed"] += 1
                         continue
                     if isinstance(entry, dict):
@@ -150,7 +150,24 @@ def compact_record(obj: dict[str, Any], args: argparse.Namespace, state: dict[st
     return item
 
 
-def validate_claude_records(records: list[dict[str, Any]]) -> None:
+def replay_ids(metadata: dict, by_id: dict) -> list[str]:
+    # The explicit list defines replay order, not physical file order or allUuids.
+    if "preservedMessages" in metadata:
+        return metadata["preservedMessages"].get("uuids", [])
+    segment = metadata.get("preservedSegment")
+    if not segment:
+        return []
+    path = []
+    current = segment["tailUuid"]
+    while current in by_id and len(path) < len(by_id):
+        path.append(current)
+        if current == segment["headUuid"]:
+            return path[::-1]
+        current = by_id[current].get("parentUuid")
+    raise ValueError("Broken Claude compact segment.")
+
+
+def validate_claude_records(records: list[dict[str, Any]], *, require_complete: bool = True) -> None:
     uuids: set[str] = set()
     tool_uses: dict[str, set[str]] = {}
     tool_results: list[tuple[str, str]] = []
@@ -190,7 +207,9 @@ def validate_claude_records(records: list[dict[str, Any]]) -> None:
                 if not isinstance(block.get("id"), str) or not block["id"].strip():
                     raise ValueError("Claude tool invocation has no valid ID.")
                 tool_uses.setdefault(row_uuid, set()).add(block["id"])
-            if block_type == "tool_result":
+            if block_type == "tool_result" or (
+                isinstance(block_type, str) and block_type.endswith("_tool_result") and "tool_use_id" in block
+            ):
                 if not isinstance(block.get("tool_use_id"), str) or not block["tool_use_id"].strip():
                     raise ValueError("Claude tool result has no valid invocation ID.")
                 tool_results.append((row_uuid, block["tool_use_id"]))
@@ -204,6 +223,7 @@ def validate_claude_records(records: list[dict[str, Any]]) -> None:
     if missing_parents:
         raise ValueError(f"Claude output has unresolved parent UUIDs: {len(missing_parents)}")
     by_uuid = {row["uuid"]: row for row in records if isinstance(row.get("uuid"), str) and row["uuid"]}
+    replay_calls: dict[str, dict[str, str]] = {}
     for row in records:
         if row.get("type") != "system" or row.get("subtype") != "compact_boundary":
             continue
@@ -222,6 +242,12 @@ def validate_claude_records(records: list[dict[str, Any]]) -> None:
         # Native replay filters missing advisory allUuids; uuids/anchors must resolve.
         if any(ref is not None and (not isinstance(ref, str) or ref not in uuids) for ref in references):
             raise ValueError("Claude output has unresolved compact UUID references; retain a larger native tail.")
+        # Results after a compaction can answer listed calls, not arbitrary
+        # calls from the older history behind logicalParentUuid.
+        anchor = preserved.get("anchorUuid") or segment.get("anchorUuid")
+        if anchor:
+            replay_calls[anchor] = {call: uid for uid in replay_ids(metadata, by_uuid)
+                                    for call in tool_uses.get(uid, ())}
     checked: set[str] = set()
     for start in by_uuid:
         if start in checked:
@@ -238,14 +264,25 @@ def validate_claude_records(records: list[dict[str, Any]]) -> None:
                 parent = row.get("logicalParentUuid")
             current = parent if isinstance(parent, str) and parent else None
         checked.update(seen)
+    pending = {(uid, call) for uid, calls in tool_uses.items() for call in calls}
     for row_uuid, tool_id in tool_results:
+        # Provider tool results can share the assistant row with their invocation.
+        if by_uuid[row_uuid]["type"] == "assistant" and tool_id in tool_uses.get(row_uuid, ()):
+            pending.discard((row_uuid, tool_id))
+            continue
         parent = by_uuid[row_uuid].get("parentUuid")
         while isinstance(parent, str) and parent in by_uuid:
             if tool_id in tool_uses.get(parent, set()):
+                pending.discard((parent, tool_id))
+                break
+            if tool_id in replay_calls.get(parent, {}):
+                pending.discard((replay_calls[parent][tool_id], tool_id))
                 break
             parent = by_uuid[parent].get("parentUuid")
         else:
             raise ValueError("Claude output has a tool result without an invocation in its parent chain.")
+    if require_complete and pending:
+        raise ValueError("Claude tool call without a result. Finish the exchange before cleanup.")
 
 
 def backfill_assistant_models(

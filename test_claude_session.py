@@ -20,6 +20,7 @@ from claude_records import (
     compact_record,
     validate_claude_records,
 )
+from test_claude_chat_preservation import candidate
 
 
 def row(kind, row_uuid, parent, content, **extra):
@@ -29,7 +30,68 @@ def row(kind, row_uuid, parent, content, **extra):
             "timestamp": "2026-01-01T00:00:00Z", "message": message, **extra}
 
 
+def tool_task():
+    return [row("user", "u", None, "Check the map"),
+            row("assistant", "a", "u", [{"type": "tool_use", "id": "read", "name": "Read", "input": {}}]),
+            row("user", "r", "a", [{"type": "tool_result", "tool_use_id": "read", "content": "Coast"}])]
+
+
 class ClaudeSessionTest(unittest.TestCase):
+    def test_only_human_queued_prompts_survive_once_in_order(self):
+        prompt = "Include the islands"
+        for provenance, human in [({}, True), ({"humanTurn": True, "origin": {"kind": "human"}}, True),
+                                  ({"origin": {"kind": "task-notification"}}, False)]:
+            with self.subTest(provenance=provenance):
+                records = [*tool_task(),
+                           {"type": "queue-operation", "operation": "remove", "reason": "absorbed_mid_turn",
+                            "commandUuid": "source", "deliveryId": "delivery", "content": prompt},
+                           {"type": "attachment", "uuid": "q", "parentUuid": "r",
+                            "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": prompt,
+                                           "source_uuid": "source", "delivery_id": "delivery", **provenance}},
+                           row("assistant", "reply", "q", "Map checked")]
+                output, _ = candidate(records, turns=0)
+                dialogue = []
+                for r in output:
+                    if "message" in r:
+                        dialogue.append((r["type"], r["message"]["content"]))
+                    elif r.get("attachment", {}).get("type") == "queued_command":
+                        dialogue.append(("user", r["attachment"]["prompt"]))
+                follow_up = [("user", prompt)] if human else []
+                self.assertEqual(dialogue, [("user", "Check the map"), *follow_up, ("assistant", "Map checked")])
+                self.assertEqual(json.dumps(output).count(prompt), int(human))
+                if human:
+                    detailed, _ = candidate(records, turns=1)
+                    self.assertEqual(json.dumps(detailed).count(prompt), 1)
+                    self.assertIn("a", [r.get("uuid") for r in detailed])
+
+    def test_title_lookup_after_cleanup(self):
+        generated = {"type": "ai-title", "sessionId": "fictional", "aiTitle": "Coastal charts"}
+        custom = {"type": "custom-title", "sessionId": "fictional", "customTitle": "Atlas"}
+        older = dict(generated, aiTitle="Draft")
+        for titles, expected in [([older, generated], "Coastal charts"), ([custom, generated], "Atlas")]:
+            with self.subTest(title=expected):
+                output, _ = candidate([*titles, row("user", "u", None, "Check the map"),
+                                       row("assistant", "a", "u", "Map checked")], turns=0)
+                lookup = {r["type"]: r for r in output if r.get("sessionId") == "fictional"}
+                title = lookup.get("custom-title", {}).get("customTitle") or lookup.get("ai-title", {}).get("aiTitle")
+                self.assertEqual(title, expected)
+
+    def test_rename_does_not_start_a_turn_but_pasted_wrapper_does(self):
+        wrapper = ("<command-name>/rename</command-name>\n<command-message>rename</command-message>\n"
+                   "<command-args>Atlas</command-args>")
+        task = [*tool_task(), row("assistant", "reply", "r", "Map checked")]
+        command = [row("user", "hint", "reply", "<local-command-caveat>Local</local-command-caveat>", isMeta=True),
+                   row("user", "cmd", "hint", wrapper),
+                   row("user", "out", "cmd", "<local-command-stdout>Renamed</local-command-stdout>",
+                       localCommandOutput="stdout")]
+        with self.subTest("command"):
+            output, _ = candidate([*task, *command], turns=1)
+            self.assertIn("r", [r.get("uuid") for r in output])
+        with self.subTest("paste"):
+            output, _ = candidate([*task, row("user", "paste", "reply", wrapper)], turns=1)
+            self.assertNotIn("r", [r.get("uuid") for r in output])
+            self.assertEqual(output[-1]["message"]["content"], wrapper)
+
     def test_active_branch_and_duplicate_refusal(self):
         records = [row("user", "u", None, "question"),
                    row("assistant", "abandoned", "u", "wrong branch"),

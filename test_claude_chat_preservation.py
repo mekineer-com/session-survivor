@@ -44,6 +44,17 @@ def candidate(records, turns=1):
         return output, report
 
 
+def checkpoint(parent, carried, *, summary="s", shape="both", **metadata):
+    if carried and shape != "segment":
+        metadata["preservedMessages"] = {"anchorUuid": summary, "uuids": carried}
+    if carried and shape != "list":
+        metadata["preservedSegment"] = {"anchorUuid": summary, "headUuid": carried[0], "tailUuid": carried[-1]}
+    boundary = {"type": "system", "subtype": "compact_boundary", "uuid": "cb-" + summary,
+                "parentUuid": None, "logicalParentUuid": parent, "compactMetadata": metadata}
+    return boundary, row("user", summary, boundary["uuid"], "Summary " + summary,
+                         isCompactSummary=True, isVisibleInTranscriptOnly=True)
+
+
 class ChatPreservationTest(unittest.TestCase):
     def test_agent_settings_survive_in_order_through_repeated_cleanup(self):
         def setting(name):
@@ -95,17 +106,80 @@ class ChatPreservationTest(unittest.TestCase):
             self.assertEqual(twice, once)
             self.assertEqual(third, once)
             self.assertEqual(once[0]["message"]["content"], archive["message"]["content"])
-        records = [row("user", "old", None), row("assistant", "a", "old"),
-                   {"type": "system", "subtype": "compact_boundary", "uuid": "cb",
-                    "parentUuid": None, "logicalParentUuid": "a"},
-                   row("user", "s", "cb", "continuity", isCompactSummary=True),
-                   row("user", "next", "s")]
-        once, _ = candidate(records)
-        self.assertEqual([r["uuid"] for r in once], ["old", "a", "s", "next"])
-        twice, _ = candidate(once)
-        third, _ = candidate(twice)
-        self.assertEqual(twice, once)
-        self.assertEqual(third, once)
+
+    def assert_replay(self, records, carried):
+        def dialogue(rows):
+            return [(r["uuid"], r["message"]["role"], r["message"]["content"]) for r in rows
+                    if "message" in r and r["uuid"] not in ("caveat", "command", "stdout")]
+
+        expected = dialogue(r for r in records if r["uuid"] not in ("call", "result"))
+        once, _ = candidate(records, turns=0)
+        twice, _ = candidate(once, turns=0)
+        for records in (once, twice):
+            self.assertEqual(dialogue(records), expected)
+            by_id = {r["uuid"]: r for r in records}
+            self.assertEqual([r["uuid"] for r in records if r.get("subtype") == "compact_boundary"], ["cb-s"])
+            self.assertIsNone(by_id["cb-s"]["parentUuid"])
+            self.assertTrue(by_id["s"]["isCompactSummary"])
+            # Resume inserts carried rows after the summary, before its continuation.
+            parent = "cb-s"
+            for item in records[records.index(by_id["s"]):]:
+                self.assertEqual(item["parentUuid"], parent)
+                parent = item["uuid"]
+            meta = by_id["cb-s"].get("compactMetadata", {})
+            replay, segment = meta.get("preservedMessages"), meta.get("preservedSegment")
+            if not carried:
+                self.assertFalse(segment)
+                self.assertFalse((replay or {}).get("uuids"))
+                continue
+            self.assertTrue(replay or segment)
+            if replay is not None:
+                self.assertEqual(replay["anchorUuid"], "s")
+                self.assertEqual(replay["uuids"], carried)
+            if segment:
+                self.assertEqual(segment["anchorUuid"], "s")
+                self.assertEqual((segment["headUuid"], segment["tailUuid"]), (carried[0], carried[-1]))
+                for parent, child in zip(carried, carried[1:]):
+                    self.assertEqual(by_id[child]["parentUuid"], parent)
+
+    def test_manual_compact_replays_reply_immediately_and_after_next_prompt(self):
+        records = [row("user", "u", None, "Which moon?"), row("assistant", "a", "u", "Europa."),
+                   *checkpoint("a", ["a"], trigger="manual"),
+                   row("user", "caveat", "s", "<local-command-caveat>Ignore</local-command-caveat>", isMeta=True),
+                   row("user", "command", "caveat", "<command-name>/compact</command-name>\n"
+                       "<command-message>compact</command-message>\n<command-args></command-args>"),
+                   row("user", "stdout", "command", "<local-command-stdout>Compacted</local-command-stdout>",
+                       localCommandOutput="stdout")]
+        later = [row("user", "next", "stdout", "Of which planet?"), row("assistant", "reply", "next", "Jupiter.")]
+        for tail in ([], later):
+            with self.subTest(later=bool(tail)):
+                self.assert_replay(records + tail, ["a"])
+
+    def test_precomputed_replay_strips_tool_pair_between_dialogue(self):
+        for shape in ("both", "segment", "list"):
+            with self.subTest(shape=shape):
+                records = [row("user", "old", None, "Earlier topic"), row("user", "u", "old", "Check the map."),
+                           row("assistant", "before", "u", "Looking now."),
+                           row("assistant", "call", "before", [{"type": "tool_use", "id": "read", "input": {}}]),
+                           row("user", "result", "call", [{"type": "tool_result", "tool_use_id": "read",
+                                                          "content": "fictional map"}]),
+                           row("assistant", "after", "result", "Go north."),
+                           *checkpoint("after", ["u", "before", "call", "result", "after"],
+                                       shape=shape, trigger="auto", precomputed=True),
+                           row("user", "next", "s", "How far?"), row("assistant", "reply", "next", "One mile.")]
+                self.assert_replay(records, ["u", "before", "after"])
+
+    def test_compact_without_carried_dialogue(self):
+        records = [row("user", "old", None), row("assistant", "a", "old"), *checkpoint("a", []),
+                   row("user", "next", "s"), row("assistant", "reply", "next")]
+        self.assert_replay(records, [])
+
+    def test_only_latest_checkpoint_replays_but_both_summaries_remain(self):
+        records = [row("user", "old", None), row("assistant", "a", "old", "Old answer"),
+                   *checkpoint("a", ["a"], summary="earlier"),
+                   row("user", "u", "earlier", "New question"), row("assistant", "b", "u", "New answer"),
+                   *checkpoint("b", ["u", "b"])]
+        self.assert_replay(records, ["u", "b"])
 
     def test_interleaved_archives_do_not_supply_the_active_tail_parent(self):
         records = [row("user", "archive", None), row("user", "current", None),
@@ -203,15 +277,15 @@ class ChatPreservationTest(unittest.TestCase):
                    row("user", "archived-result", "call-row", result),
                    row("user", "chosen-result", "call-row", result)]
         records[1]["message"]["id"] = "original"
-        output, _ = candidate(records)
-        self.assertEqual([r["uuid"] for r in output], ["u", "call-row", "chosen-result"])
+        output, _ = candidate([*records, row("assistant", "done", "chosen-result", "Done")])
+        self.assertEqual([r["uuid"] for r in output], ["u", "call-row", "chosen-result", "done"])
         self.assertEqual(output[1]["message"]["content"], call[:1])
         self.assertEqual(output[2]["parentUuid"], "call-row")
         self.assertIn("Compacted Claude tool result", output[2]["message"]["content"][0]["content"])
         replacement = row("assistant", "retry", "call-row", "changed plan")
         replacement["message"]["id"] = "replacement"
-        output, _ = candidate([*records[:3], replacement])
-        self.assertEqual([r["uuid"] for r in output], ["u", "call-row", "retry"])
+        with self.assertRaisesRegex(ValueError, "without a result"):
+            candidate([*records[:3], replacement])
 
     def test_only_generated_wrappers_are_noise(self):
         notice = "<task-notification>example</task-notification>"
