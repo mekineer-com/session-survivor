@@ -328,9 +328,14 @@ def check_linked_history(store, sid, neighbor):
     parents = {p: p.read_bytes() for p in (store / 'sessions').rglob(f'*{sid}*.jsonl') if p != leaf}
     assert len(parents) == 2
     refuses = TestCase().assertRaisesRegex
+    summary = ROOT / 'linked.md'
+    summary.write_text('## Week of Apr 1, 2026\n\nMust not import.')
     for path in [*parents, leaf]:
         with refuses(SystemExit, 'referenced|linked'):
             collect_rows(path)
+        result = subprocess.run([sys.executable, str(REPO / 'chat_codex_v3.py'), str(path),
+            '--summary-file', str(summary), '--dry-run-only'], env=environment(store), capture_output=True, text=True)
+        assert result.returncode and ('referenced' in result.stderr or 'linked' in result.stderr), result.stderr
     for i, path in enumerate(parents):
         outcome = subprocess.run([sys.executable, str(REPO / 'chat_codex_session.py'), str(path),
             '--output-root', str(ROOT / f'parent-{i}')], env=environment(store), capture_output=True, text=True)
@@ -384,8 +389,10 @@ def model_records(path):
     return [rows[start]['payload']] + [row['payload'] for row in rows[start + 1:] if row.get('type') == 'response_item']
 
 
-def check_v3_reconstruction():
-    work = ROOT / 'v3-work'
+def check_v3_reconstruction(mode):
+    prefix = mode + '-v3-'
+    paginated = mode == 'paginated'
+    work = ROOT / (prefix + 'work')
     work.mkdir()
     (work / 'AGENTS.md').write_text('V3_OLD_WORKSPACE')
     settings = {'model': 'gpt-6.3-astra', 'modelProvider': 'local-probe', 'cwd': str(work),
@@ -409,33 +416,45 @@ def check_v3_reconstruction():
             assert len(requests) == before + 2 and 'NATIVE_42' in requests[-1]['input'][-1]['output']
         return request
 
-    source_store = setup('v3-source', remote=True)
+    old = [f'V3_OLD_{i:02d}' for i in range(1, 22)] + ['V3_REPLACED']
+    source_store = setup(prefix + 'source', remote=True)
     with closing(Client(source_store)) as client:
-        sid = client.rpc('thread/start', dict(settings, historyMode='legacy'))['thread']['id']
-        for prompt in ('V3_OLD', 'V3_REPLACED', None, 'V3_BEFORE', None):
+        sid = client.rpc('thread/start', dict(settings, historyMode=mode))['thread']['id']
+        for prompt in (*old, None, 'V3_BEFORE', None):
             turn(client, prompt)
         original_checkpoint = f'opaque_{len(requests)}'
         turn(client, 'V3_AFTER', collaborationMode=plan)
-        source = Path(client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})['thread']['path'])
+        view = client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})
+        source = Path(view['thread']['path'])
+        original_chat = chat(view, ids=paginated)
 
-    # Date the two replaced turns and their checkpoint before the surviving dialogue.
+    # Give each old native exchange its own date for the full-window extension test.
     rows = [json.loads(line) for line in source.read_text().splitlines()]
+    assert rows[0]['payload'].get('history_mode', 'legacy') == mode
     assert sum(row['type'] == 'compacted' for row in rows) == 2
-    day = '01'
-    days = iter(('01', '08', '08', '15', '15', '15'))
+    day = 1
+    days = iter((*range(1, 23), 22, 23, 23, 23))
     for row in rows[1:]:
         if row['payload'].get('type') == 'task_started':
             day = next(days)
-        row['timestamp'] = '2026-04-' + day + row['timestamp'][10:]
+        row['timestamp'] = f'2026-04-{day:02d}' + row['timestamp'][10:]
     source.write_text(''.join(json.dumps(row) + '\n' for row in rows))
-    weeks = ['## Week of Apr 1, 2026\n\nFIRST_DOSSIER', '## Week of Apr 8, 2026\n\nSECOND_DOSSIER']
-    summary = ROOT / 'v3.md'
-    summary.write_text('\n\n'.join(weeks))
-    candidate = profile(source, 'v3-import', '--summary-file', str(summary), script='chat_codex_v3.py')
+
+    def import_blocks(path, stage, blocks):
+        summary = ROOT / (prefix + stage + '.md')
+        summary.write_text('\n\n'.join(blocks))
+        return profile(path, prefix + stage, '--summary-file', str(summary), script='chat_codex_v3.py')
+
+    weeks = ['## Period of Apr 1-21, 2026\n\nFIRST_DOSSIER', '## Week of Apr 22, 2026\n\nSECOND_DOSSIER']
+    candidate = import_blocks(source, 'import', weeks)
+    rebuilt = list(map(json.loads, candidate.read_text().splitlines()))
+    assert rebuilt[0]['payload'].get('history_mode', 'legacy') == mode
+    if paginated:
+        assert rebuilt[-1]['ordinal'] >= rows[-1]['ordinal']
     snapshots = [row for row in rows if row['payload'].get('type') == 'thread_settings_applied'
                  and row['payload']['thread_id'] == sid]
-    assert [row for row in map(json.loads, candidate.read_text().splitlines())
-            if row['payload'].get('type') == 'thread_settings_applied'] == [snapshots[-1]]
+    saved, = [row for row in rebuilt if row['payload'].get('type') == 'thread_settings_applied']
+    assert dict(saved, ordinal=None) == dict(snapshots[-1], ordinal=None)
     (work / 'AGENTS.md').write_text('V3_WORKSPACE')
     dialogue = [('user', '[Codex]\n\n' + week) for week in weeks] + [
         ('user', 'V3_BEFORE'), ('assistant', 'ANSWER_V3_BEFORE'),
@@ -449,14 +468,26 @@ def check_v3_reconstruction():
         actual = result['model'], result['reasoningEffort'], result['collaborationMode']['mode']
         assert actual == (settings['model'], 'high', 'plan'), ('v3 resume settings', actual)
 
+    def check_display(client, expected):
+        view = client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})
+        assert view['thread']['turns'][0]['startedAt'] is not None, 'summary missing start time'
+        displayed = chat(view, ids=paginated)
+        visible = [('user', value[0]['text']) if kind == 'userMessage' else ('assistant', value)
+                   for kind, value, _ in displayed if kind != 'contextCompaction']
+        assert visible == expected, (mode, 'v3 display', visible)
+        return displayed
+
+    def check_messages(request, expected):
+        messages = [(item['role'], part['text']) for item in request['input'] if item.get('role') in ('user', 'assistant')
+                    for part in item['content'] if not part['text'].startswith(('# AGENTS.md', '<environment_context>'))]
+        assert messages == expected, (mode, 'v3 model dialogue', messages)
+
     def check_input(request, expected, checkpoints, workspace='V3_WORKSPACE'):
         items = request['input']
         if items[-1]['type'] != 'compaction_trigger':
             actual = request['model'], request['reasoning']['effort']
             assert actual == (settings['model'], 'high'), ('v3 request settings', actual)
-        messages = [(item['role'], part['text']) for item in items if item.get('role') in ('user', 'assistant')
-                    for part in item['content'] if not part['text'].startswith(('# AGENTS.md', '<environment_context>'))]
-        assert messages == expected, ('v3 model dialogue', messages)
+        check_messages(request, expected)
         assert [i['encrypted_content'] for i in items if i['type'] == 'compaction'] == checkpoints
         wire = json.dumps(items)
         for marker in (workspace, '# AGENTS.md instructions for ', 'V3_DEVELOPER', '<environment_context>',
@@ -465,47 +496,86 @@ def check_v3_reconstruction():
         tools, = [item['tools'] for item in items if item['type'] == 'additional_tools']
         assert any(tool['name'] == 'spawn_agent' for group in tools for tool in group.get('tools', []))
 
-    def resume(stage, candidate, checkpoints):
-        store = setup('v3-' + stage, remote=True)
+    def fresh_copy(stage, candidate):
+        store = setup(prefix + stage, remote=True)
         path = store / 'sessions' / source.name
         path.parent.mkdir()
         shutil.copyfile(candidate, path)
-        with closing(Client(store)) as client:
-            bare_resume(client)
-            view = client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})
-            visible = [('user', value[0]['text']) if kind == 'userMessage' else ('assistant', value)
-                       for kind, value, _ in chat(view) if kind != 'contextCompaction']
-            assert visible == (completed if checkpoints else dialogue), ('v3 display', visible)
-            if checkpoints:
-                # The small fixture's user text carries over; assistant replies no longer do.
-                carried = [pair for pair in with_tool if pair[0] == 'user']
-                check_input(turn(client, 'PROBE_TOOL_COLD'), carried + [('user', 'PROBE_TOOL_COLD')], checkpoints)
-                return
-            check_input(turn(client, 'PROBE_TOOL'), with_tool, [])
-            check_input(turn(client), completed, [])
-            return path, f'opaque_{len(requests)}'
+        return store, path
 
-    path, opaque = resume('reconstructed', candidate, [])
-    cleaned = profile(path, 'v3-post-compact')
+    # Cross the old 20k replay cutoff with real native summary turns, then
+    # extend the history without losing the oldest block on screen or in context.
+    prior = [f'## Week of Apr {i}, 2026\n\nMEMORY_{i:02d}\n' + 'fictional ' * 800 for i in range(1, 22)]
+    first = import_blocks(source, 'prior', prior)
+    extended = import_blocks(first, 'extended', weeks[1:])
+    extension, extended_path = fresh_copy('extension', extended)
+    expected = [('user', '[Codex]\n\n' + block.rstrip()) for block in prior] + dialogue[1:]
+    with closing(Client(extension)) as client:
+        bare_resume(client)
+        check_display(client, expected)
+        check_input(turn(client, 'V3_EXTEND'), expected + [('user', 'V3_EXTEND')], [])
+        turn(client, 'V3_SWITCH', collaborationMode={'mode': 'default', 'settings': {
+            'model': settings['model'], 'reasoning_effort': 'medium', 'developer_instructions': None}})
+        turn(client, 'V3_KEEP')
+
+    trimmed = profile(extended_path, prefix + 'ordinary')
+    assert sum(r['payload'].get('type') == 'thread_settings_applied'
+               for r in map(json.loads, trimmed.read_text().splitlines())) == 1
+    renewed = import_blocks(trimmed, 'renewed', ['## Week of Apr 23, 2026\n\nTHIRD_DOSSIER'])
+    refreshed, _ = fresh_copy('refreshed', renewed)
+    with closing(Client(refreshed)) as client:
+        result = client.rpc('thread/resume', {'threadId': sid})
+        actual = result['reasoningEffort'], result['collaborationMode']['mode']
+        assert actual == ('medium', 'default'), ('settings after cleanup and renewal', actual)
+        assert turn(client, 'V3_CHECK')['reasoning']['effort'] == 'medium'
+
+    store, path = fresh_copy('reconstructed', candidate)
+    with closing(Client(store)) as client:
+        bare_resume(client)
+        imported = check_display(client, dialogue)
+        assert imported[len(weeks):] == original_chat[2 * len(old):]
+        check_input(turn(client, 'PROBE_TOOL'), with_tool, [])
+        check_input(turn(client), completed, [])
+        opaque = f'opaque_{len(requests)}'
+        compacted_chat = check_display(client, completed)
+
+    cleaned = profile(path, prefix + 'post-compact')
     assert model_records(cleaned) == model_records(path)
-    resume('cold', cleaned, [opaque])
+    cold, _ = fresh_copy('cold', cleaned)
+    with closing(Client(cold)) as client:
+        bare_resume(client)
+        assert check_display(client, completed) == compacted_chat
+        # The small fixture's user text carries over; assistant replies no longer do.
+        carried = [pair for pair in with_tool if pair[0] == 'user']
+        check_input(turn(client, 'PROBE_TOOL_COLD'), carried + [('user', 'PROBE_TOOL_COLD')], [opaque])
 
     # Undo on a separate continuation, before the next compaction closes recovery.
-    manifest = json.loads(next((ROOT / 'v3-import/manifests').rglob('*.manifest.json')).read_text())
+    manifest = json.loads(next((ROOT / (prefix + 'import') / 'manifests').rglob('*.manifest.json')).read_text())
+    policy = manifest['policy']
+
+    def install(data):
+        source.write_bytes(data)
+        if paginated:
+            assert policy['display_index_reset_required_after_swap'] and policy['display_index_id'] == sid
+            reset_display_index(source_store, policy['display_index_id'])
+
     (work / 'AGENTS.md').write_text('V3_OLD_WORKSPACE')
-    shutil.copyfile(candidate, source)
+    install(candidate.read_bytes())
+    new = [('user', 'V3_NEW'), ('assistant', 'ANSWER_V3_NEW')]
     with closing(Client(source_store)) as client:
         bare_resume(client)
+        assert check_display(client, dialogue) == imported
         turn(client, 'V3_NEW')
-    restored = setup('v3-recovered', remote=True)
-    (restored / 'sessions').mkdir()
-    (restored / 'sessions' / source.name).write_bytes(recovery_bytes(manifest))
-    with closing(Client(restored)) as client:
+        appended = check_display(client, dialogue + new)[len(imported):]
+    install(recovery_bytes(manifest))
+    with closing(Client(source_store)) as client:
         bare_resume(client)
-        original = [('user', 'V3_OLD'), ('user', 'V3_REPLACED'), ('user', 'V3_BEFORE'), *dialogue[-2:]]
-        later = [('user', 'V3_NEW'), ('assistant', 'ANSWER_V3_NEW'), ('user', 'V3_VERIFY')]
-        check_input(turn(client, 'V3_VERIFY'), original + later, [original_checkpoint], 'V3_OLD_WORKSPACE')
-    print('legacy PASS: v3 dialogue, display, settings, setup, tools, remote compaction, cold resume and recovery', flush=True)
+        restored = client.rpc('thread/read', {'threadId': sid, 'includeTurns': True})
+        assert chat(restored, ids=paginated) == original_chat + appended
+        original = [('user', text) for text in old] + [('user', 'V3_BEFORE'), *dialogue[-2:]]
+        check_input(turn(client, 'V3_VERIFY'), original + new + [('user', 'V3_VERIFY')],
+                    [original_checkpoint], 'V3_OLD_WORKSPACE')
+    print(mode, 'PASS: v3 dialogue, display, settings, setup, tools, remote compaction, cold resume and recovery', flush=True)
 
 
 try:
@@ -561,8 +631,8 @@ try:
         assert candidate.read_bytes() == repeat.read_bytes(), 'cleanup is not idempotent'
         assert model_records(candidate) == original_model, 'active checkpoint/model records changed'
 
-        if mode == 'legacy':  # The v3 importer intentionally refuses paginated input.
-            check_v3_reconstruction()
+        check_v3_reconstruction(mode)
+        if mode == 'legacy':  # Historical summaries without native turn wrappers.
             extension_source = ROOT / 'extension-source.jsonl'
             old_marker, new_marker = 'OLD_AUTHORED_MEMORY', 'NEW_AUTHORED_MEMORY'
             old_summaries = [{'type': 'response_item', 'timestamp': rows[0]['timestamp'], 'payload': {

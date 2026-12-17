@@ -1,9 +1,25 @@
 # Writing and importing summaries
 
-Use v3 when you want to replace older exchanges with a shorter account of
-what happened. Ordinary [cleanup](README.md#quick-start) keeps dialogue
-instead. V3 supports legacy Codex sessions and Grok Build, not paginated
-Codex histories or Claude Code.
+## Correct Claude's summary
+
+Claude Code stores its summary as readable text. If it says a fix shipped
+when you only tested it, for example, you can correct that sentence.
+Ordinary [cleanup](README.md#quick-start) keeps the existing summary.
+
+[Stop Claude](CLAUDE_SESSION_ANALYSIS.md#closed-means-no-process) and back
+up the session file. In a working copy, find the latest active summary
+(`"isCompactSummary": true`). Compare it with the conversation and project
+records. Use a JSON editor to change only the summary text, keeping each
+record on one line. Leave the message IDs, links and [messages carried
+forward separately](CLAUDE_SESSION_ANALYSIS.md#what-reaches-claude-on-resume)
+intact. Check the changes before replacing the closed session file, then
+resume and ask about the corrected fact.
+
+## Rebuild Codex or Grok memory
+
+Use v3 to replace older exchanges with a shorter account of what happened.
+Both Codex history formats work. If a fork or rewind links your conversation
+to an earlier file, use [ordinary cleanup](README.md#codex) instead.
 
 ## Export the conversation
 
@@ -121,6 +137,8 @@ jq -r 'select(.type=="compacted") | .type' "$CANDIDATE"  # expect no output
 ```
 
 The summaries and remaining dialogue must fit together in the model's
-context. [Install](README.md#check-and-install) the verified candidate
-directly. After resume, ask about one earlier decision and the last
+context. [Install](README.md#check-and-install) the verified candidate.
+If the report says `display_index_reset_required_after_swap: true`, follow
+the [display index reset](CODEX_SESSION_SURVIVOR_RUNBOOK.md#paginated-display-index)
+before reopening Codex. After resume, ask about one earlier decision and the last
 unfinished task. The next native compaction creates a fresh checkpoint.

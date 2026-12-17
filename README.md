@@ -19,9 +19,10 @@ cleanup reduced a **166 MB** session to **about 1.3 MB** while keeping all
 
 ## Quick start
 
-To rebuild memory in legacy Codex or Grok Build sessions, follow the
-[summary guide](SUMMARIES.md). Claude Code and paginated Codex sessions
-support ordinary cleanup only.
+To renew memory, follow the [summary guide](SUMMARIES.md). In Claude Code
+you can read and correct the existing summary directly. For Codex and Grok
+Build, v3 imports summaries you write and review. In Codex, these replace
+the older exchanges they cover. The backup keeps the original wording.
 
 To shrink the file and keep the conversation without writing a new
 summary, use the cleanup commands below.
@@ -59,6 +60,11 @@ their checksums. `--show-summary` prints a cleanup report. Use `--help` to
 see all options. To finish, [check and install the candidate](#check-and-install).
 
 ## Difficulties
+
+**One Codex conversation can span several files.** After a fork or rewind,
+Codex may read the beginning of the conversation from an earlier file.
+Ordinary cleanup can shrink the current file and keep that link. V3 needs
+the conversation in a single file.
 
 **What you can scroll back to and what the agent remembers are different.**
 As a conversation grows, the coding tool summarizes older exchanges to fit
@@ -151,7 +157,7 @@ keep both versions for manual recovery.
 
 ## Summary policy
 
-For legacy Codex and Grok Build sessions, have a model draft dated summaries,
+For Codex and Grok Build sessions, have a model draft dated summaries,
 review them against the conversation, then use the v3 scripts to import them.
 Codex v3 starts fresh with those summaries and the remaining dialogue in place
 of old checkpoints and tool results. See [Writing and importing summaries](SUMMARIES.md)

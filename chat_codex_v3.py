@@ -16,7 +16,7 @@ from typing import Any
 from artifact_publish import OUTPUTS, publish_candidate, validate_jsonl_bytes
 from chat_codex_session import (SESSION_ROOT, dialogue_rows, latest_session, message_text_parts,
                                 relative_output_path, split_session_objects)
-from codex_safety import V3_PROFILE, codex_history_mode, core_format_warnings
+from codex_safety import V3_PROFILE, codex_history_mode, core_format_warnings, display_index_id, validate_paginated
 from lineage import describe_lineage
 
 
@@ -81,7 +81,7 @@ class OldUnit:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Rebuild a legacy Codex session from reviewed summaries and remaining dialogue."
+        description="Rebuild a single-file Codex session from reviewed summaries and remaining dialogue."
     )
     parser.add_argument("session", nargs="?", help="Path to Codex rollout JSONL.")
     parser.add_argument(
@@ -300,6 +300,7 @@ def build_synthetic_week_turn(
     source: pathlib.Path,
     sequence: int,
     speaker_name: str,
+    thread_id: str | None = None,
 ) -> list[dict[str, Any]]:
     first = matched_units[0]
     last = matched_units[-1]
@@ -307,17 +308,24 @@ def build_synthetic_week_turn(
         raise SystemExit("Internal error: matched weekly units missing timestamps.")
     start_dt = first.start_dt
     end_dt = last.end_dt
+    summary_markdown = f"[{speaker_name}]\n\n{week.as_markdown()}"
     turn_id = str(
         uuid.uuid5(
             uuid.NAMESPACE_URL,
-            f"{source.resolve()}::{week.key}::{sequence}",
+            f"{source.resolve()}::{week.key}::{sequence}::{summary_markdown}",
         )
     )
     started_at = int(start_dt.timestamp())
     completed_at = int(end_dt.timestamp())
     duration_ms = max(0, int((end_dt - start_dt).total_seconds() * 1000))
-    summary_markdown = f"[{speaker_name}]\n\n{week.as_markdown()}"
     completion_preview = f"Inserted weekly continuity summary for {week.heading[3:]}."
+    display = {"type": "user_message", "message": summary_markdown}
+    if thread_id:
+        display = {
+            "type": "item_completed", "thread_id": thread_id, "turn_id": turn_id,
+            "item": {"type": "UserMessage", "id": str(uuid.uuid5(uuid.UUID(turn_id), "display")),
+                     "content": [{"type": "text", "text": summary_markdown, "text_elements": []}]},
+        }
 
     started_payload: dict[str, Any] = {
         "type": "task_started",
@@ -343,7 +351,7 @@ def build_synthetic_week_turn(
         {
             "timestamp": dt_to_iso_z(start_dt),
             "type": "event_msg",
-            "payload": {"type": "user_message", "message": summary_markdown},
+            "payload": display,
         },
         {
             "timestamp": dt_to_iso_z(end_dt),
@@ -352,6 +360,7 @@ def build_synthetic_week_turn(
                 "type": "task_complete",
                 "turn_id": turn_id,
                 "last_agent_message": completion_preview,
+                "started_at": started_at,
                 "completed_at": completed_at,
                 "duration_ms": duration_ms,
             },
@@ -466,8 +475,17 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     records = [json.loads(line) for line in original_bytes.splitlines()]
     original_lines = len(records)
     history_mode = codex_history_mode(records)
-    if history_mode == "paginated":
-        raise SystemExit("Weekly summary import is not supported for paginated histories; use chat_codex_session.py.")
+    paginated = history_mode == "paginated"
+    thread_id = index_id = None
+    if paginated:
+        validate_paginated(records)
+        meta = records[0]["payload"]
+        if records[0]["type"] != "session_meta" or not meta.get("id"):
+            raise SystemExit("Missing paginated session ID.")
+        if meta.get("history_base"):
+            raise SystemExit("Cannot rebuild a linked history one file at a time.")
+        thread_id = meta["id"]
+        index_id = display_index_id(source)
 
     warnings = core_format_warnings(records)
     if warnings:
@@ -492,9 +510,9 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if not weeks:
         raise SystemExit(f"No week blocks parsed from summary file: {summary_file}")
 
-    header_rows = dialogue_rows(header_rows)
+    header_rows = dialogue_rows(header_rows, paginated=paginated)
     restore_settings(records, header_rows)
-    units = make_old_units(header_rows, [dialogue_rows(turn) for turn in turns], all_turn_dts)
+    units = make_old_units(header_rows, [dialogue_rows(turn, paginated=paginated) for turn in turns], all_turn_dts)
     # A trailing /compact or interrupted empty turn must not consume a protected slot.
     exchanges = [i for i, unit in enumerate(units) if any(map(is_user_assistant_message_row, unit.rows))]
     prompts = [i for i in exchanges if units[i].matchable and any(
@@ -577,7 +595,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
             continue
         week, first_pos, last_pos = start_mapping
         matched = [old_units[pos] for pos in range(first_pos, last_pos + 1) if old_units[pos].matchable]
-        synthetic = build_synthetic_week_turn(week, matched, source, inserted_week_summaries, args.speaker_name)
+        synthetic = build_synthetic_week_turn(week, matched, source, inserted_week_summaries,
+                                              args.speaker_name, thread_id)
         rebuilt_old_rows.extend(synthetic)
         for pos in range(first_pos, last_pos + 1):
             if not old_units[pos].matchable:
@@ -591,6 +610,18 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         raise SystemExit("Refusing to write empty output.")
     if inserted_week_summaries != sum(match["matched_turns"] > 0 for match in week_matches):
         raise SystemExit("Parsed summary mappings were not inserted exactly once.")
+
+    if paginated:
+        # Settings moved to the header. Keep surviving positions where possible,
+        # and start future appends beyond the backup's last row for recovery.
+        previous = -1
+        last = records[-1]["ordinal"]
+        for row in out_rows:
+            moved = row["payload"].get("type") == "thread_settings_applied"
+            previous = max(previous + 1, 0 if moved else row.get("ordinal", 0))
+            row["ordinal"] = previous
+        out_rows[-1]["ordinal"] = max(previous, last)
+        validate_paginated(out_rows)
 
     compacted_bytes = b"".join(
         (json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
@@ -639,6 +670,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "policy": {
             "profile": V3_PROFILE,
             "history_mode": history_mode,
+            "display_index_reset_required_after_swap": paginated,
+            "display_index_id": index_id,
             "speaker_name": args.speaker_name,
             "safe_tail_turns": safe_tail_turns,
         },
@@ -667,6 +700,8 @@ def main() -> int:
             json.dumps(
                 {
                     "source": report["source"],
+                    "display_index_reset_required_after_swap": report["policy"]["display_index_reset_required_after_swap"],
+                    "display_index_id": report["policy"]["display_index_id"],
                     "estimated_dialogue_tokens": report["estimated_dialogue_tokens"],
                     "model_context_window": report["model_context_window"],
                     "summary_file": report["summary_file"],

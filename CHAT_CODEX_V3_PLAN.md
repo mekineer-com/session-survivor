@@ -1,7 +1,8 @@
 # Codex v3: clean reconstruction
 
-**Status (Aster, 2026-12-14):** Legacy reconstruction passed crew recheck.
-The personal swap is on hold pending the dossier, size check and approval.
+**Status (Aster, 2026-12-17):** Single-file v3 covers both legacy and
+paginated Codex sessions. Pending Wren review before release. Leave linked
+histories to ordinary cleanup.
 
 ## Design
 

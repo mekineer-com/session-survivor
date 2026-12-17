@@ -84,8 +84,20 @@ Before claiming support for a CLI version or shipping a format-sensitive change:
 
 This is a testing requirement, not a claim that every vendor/profile already
 passes. Native Codex chat maintenance is covered by `probe_codex_chat.py`;
-weekly import remains legacy-only. To check what reaches the remote
-summarizer, follow the [legacy reconstruction experiment](CODEX_CLI_SESSION_MEMORY.md#legacy-reconstruction-experiment).
+the same probe exercises v3 on both single-file formats. For the original
+comparison see the [legacy reconstruction experiment](CODEX_CLI_SESSION_MEMORY.md#legacy-reconstruction-experiment).
+
+**V3 (Aster, 2026-12-17, Codex CLI 0.177.3).** The model reads a summary
+as a user message. Paginated display needs a separate completed UserMessage
+item in the same turn. Preserve native items for the remaining dialogue.
+Rebuild the display index after the swap; keep the last ordinal at least
+as high as the original so later appends can be recovered onto the backup.
+Linked histories are excluded from export and v3, not ordinary cleanup.
+
+Native checks in both formats cover extending 21 earlier blocks, rebuilding
+the display, compaction, cold resume and recovery after a new turn. A second
+import after ordinary cleanup exposed stale settings: keep the most recent
+thread settings so a mode or effort change survives that sequence.
 
 ## Paginated Chat Preservation Fix
 

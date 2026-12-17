@@ -191,6 +191,13 @@ class ChatCodexSessionTest(unittest.TestCase):
         _, turns, _ = split_session_objects(rows, apply_rewinds=True)
         self.assertEqual(turns, [prior + [plan]])
 
+        settings = {"type": "event_msg", "payload": {"type": "thread_settings_applied"}}
+        later = [start, message("next")]
+        for state in ([plan, settings], [settings, plan]):
+            rows = prior + [start, *state, message("undo me"), undo, *later]
+            _, turns, _ = split_session_objects(rows, apply_rewinds=True)
+            self.assertEqual(turns, [prior + state, later])
+
     def test_skill_fragment_is_not_an_extra_prompt(self):
         content = [{"type": "input_text", "text": "invoke"}, {"type": "input_text", "text": "<skill>example</skill>"}]
         message = {"type": "response_item", "payload": {"type": "message", "role": "user", "content": content}}

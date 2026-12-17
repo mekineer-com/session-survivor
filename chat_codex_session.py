@@ -13,7 +13,7 @@ from itertools import chain
 from typing import Any
 
 from artifact_publish import OUTPUTS, publish_candidate, validate_jsonl_bytes
-from codex_safety import codex_history_mode, core_format_warnings, display_index_id
+from codex_safety import codex_history_mode, core_format_warnings, display_index_id, validate_paginated
 from lineage import describe_lineage
 
 
@@ -236,7 +236,17 @@ def rewind_context(content: Any) -> bool:
     ))
 
 
-def dialogue_rows(turn: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def is_display_item(row: dict[str, Any]) -> bool:
+    payload = row["payload"]
+    return (row["type"] == "event_msg" and payload.get("type") == "item_completed"
+            and payload.get("item", {}).get("type") in {"UserMessage", "AgentMessage", "ContextCompaction"})
+
+
+def is_thread_settings(row: dict[str, Any]) -> bool:
+    return row["type"] == "event_msg" and row["payload"].get("type") == "thread_settings_applied"
+
+
+def dialogue_rows(turn: list[dict[str, Any]], *, paginated: bool = False) -> list[dict[str, Any]]:
     """The same dialogue must be available to the summary writer and to v3."""
     visible = set()
     compacted = False
@@ -258,7 +268,9 @@ def dialogue_rows(turn: list[dict[str, Any]]) -> list[dict[str, Any]]:
     kept = []
     for row in turn:
         payload = row["payload"]
-        if row["type"] == "session_meta" or (row["type"] == "event_msg" and payload["type"] in {
+        if paginated and is_display_item(row):
+            kept.append(row)
+        elif row["type"] == "session_meta" or (row["type"] == "event_msg" and payload["type"] in {
             "task_started", "task_complete", "turn_aborted", "user_message", "agent_message", "context_compacted",
         }):
             kept.append(row)
@@ -341,11 +353,13 @@ def split_session_objects(
     header: list[dict[str, Any]] = []
     turns: list[list[dict[str, Any]]] = []
     withdrawn = 0
-    last_context = None
+    last_state = {}
     for obj in records:
-        if obj.get("type") == "turn_context":
-            last_context = obj
         event = obj.get("payload", {}) if obj.get("type") == "event_msg" else {}
+        if obj.get("type") == "turn_context" or is_thread_settings(obj):
+            # Preserve their relative order if the turn itself is withdrawn.
+            last_state.pop(obj["type"], None)
+            last_state[obj["type"]] = obj
         if apply_rewinds and event.get("type") == "thread_rolled_back":
             count = event.get("num_turns")
             if type(count) is not int or count < 1:
@@ -375,15 +389,16 @@ def split_session_objects(
                 break
             if not at_first_prompt:
                 trim_rewind_context(turns)
+            # Rewind withdraws dialogue, not settings. Restore them before any
+            # later turns so paginated records stay in their original order.
+            if turns:
+                for latest in last_state.values():
+                    if not any(row is latest for row in chain(header, chain.from_iterable(reversed(turns)))):
+                        turns[-1].append(latest)
             continue
         if event.get("type") == "task_started":
             turns.append([])
         (turns[-1] if turns else header).append(obj)
-    # Codex rewinds the dialogue, not the most recent collaboration mode.
-    if withdrawn and turns and last_context is not None and not any(
-        row is last_context for row in chain.from_iterable(reversed(turns))
-    ):
-        turns[-1].append(last_context)
     return header, turns, withdrawn
 
 
@@ -458,6 +473,9 @@ def compact_chat_records(
             continue
 
         payload = obj.get("payload")
+        if is_thread_settings(obj):
+            compacted.append(obj)
+            continue
         # Codex needs the setup and its matching state in order, or it resends tools on resume.
         if keep_setup and obj.get("type") in {"world_state", "turn_context"}:
             compacted.append(obj)
@@ -469,9 +487,7 @@ def compact_chat_records(
             if payload["type"] == "user_message":
                 state["kept_old_user_message_events"] += 1
             continue
-        if (paginated and obj.get("type") == "event_msg" and isinstance(payload, dict)
-                and payload.get("type") == "item_completed"
-                and payload.get("item", {}).get("type") in {"UserMessage", "AgentMessage", "ContextCompaction"}):
+        if paginated and is_display_item(obj):
             compacted.append(obj)
             state["kept_old_display_events"] += 1
             continue
@@ -719,17 +735,7 @@ def main() -> int:
     paginated = history_mode == "paginated"
     index_id = display_index_id(source) if paginated and meta.get("id") else None
     if paginated:
-        previous = -1
-        for index, obj in enumerate(records, 1):
-            ordinal = obj.get("ordinal")
-            if type(ordinal) is not int or ordinal < 0 or ordinal <= previous:
-                raise SystemExit(
-                    f"Invalid paginated ordinal at line {index}; preserve the source and repair from a verified backup."
-                )
-            previous = ordinal
-            payload = obj.get("payload", {})
-            if obj.get("type") == "event_msg" and payload.get("type") == "item_completed" and not isinstance(payload.get("item"), dict):
-                raise SystemExit(f"Invalid canonical item at line {index}")
+        validate_paginated(records)
 
     header_rows, turns, withdrawn = split_session_objects(records, apply_rewinds=not args.keep_current_span)
     state["rewound_user_messages_removed"] = withdrawn
@@ -760,6 +766,10 @@ def main() -> int:
 
     old_history_rows = header_rows + chat_rows
     if not args.keep_current_span or split:
+        # A later v3 import needs the latest snapshot, not every settings change.
+        latest = {r["payload"].get("thread_id"): r for r in records if is_thread_settings(r)}
+        old_history_rows = [r for r in old_history_rows if not is_thread_settings(r)
+                            or r is latest[r["payload"].get("thread_id")]]
         old_history_rows = apply_old_compacted_anchor_policy(
             old_history_rows, state, keep_latest=not args.keep_current_span
         )
@@ -788,10 +798,7 @@ def main() -> int:
 
     output_rows = old_history_rows + safe_tail_rows
     if paginated:
-        ordinals = [obj.get("ordinal") for obj in output_rows]
-        if (any(type(value) is not int or value < 0 for value in ordinals)
-                or any(a >= b for a, b in zip(ordinals, ordinals[1:]))):
-            raise SystemExit("Invalid output paginated ordinals; no candidate published")
+        validate_paginated(output_rows)
 
     to_encode = old_history_rows if args.keep_current_span else output_rows
     compacted_bytes = b"".join(

@@ -158,6 +158,21 @@ def codex_history_mode(records: list[dict]) -> str:
     return mode
 
 
+def validate_paginated(records: list[dict]) -> None:
+    previous = -1
+    for index, row in enumerate(records, 1):
+        ordinal = row.get("ordinal")
+        if type(ordinal) is not int or ordinal <= previous:
+            raise SystemExit(
+                f"Invalid paginated ordinal at line {index}; preserve the source and repair from a verified backup."
+            )
+        previous = ordinal
+        payload = row.get("payload", {})
+        if (row.get("type") == "event_msg" and payload.get("type") == "item_completed"
+                and not isinstance(payload.get("item"), dict)):
+            raise SystemExit(f"Invalid canonical item at line {index}")
+
+
 def core_format_warnings(records: list[dict]) -> list[str]:
     has_event_msg = False
     has_task_started = False

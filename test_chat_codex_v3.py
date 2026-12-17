@@ -38,6 +38,67 @@ def fixture(root: Path, days=("2026-05-01", "2026-05-08")):
 
 
 class ChatCodexV3Test(unittest.TestCase):
+    def test_paginated_summary_display_extension_and_replacement(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, summary, args = fixture(root, ("2026-05-01", "2026-05-08", "2026-05-15"))
+            sid = "12345678-1234-4321-8123-123456789012"
+            rows = [{"type": "session_meta", "payload": {"id": sid, "history_mode": "paginated"}}]
+            for row in map(json.loads, source.read_text().splitlines()):
+                rows.append(row)
+                if row["type"] == "response_item":
+                    payload = row["payload"]
+                    text = payload["content"][0]["text"]
+                    user = payload["role"] == "user"
+                    rows.append({"type": "event_msg", "timestamp": row["timestamp"], "payload": {
+                        "thread_id": sid, "turn_id": text[-1], "type": "item_completed", "item": {
+                            "type": "UserMessage" if user else "AgentMessage", "id": text,
+                            "content": [{"type": "text" if user else "Text", "text": text}]}}})
+            rows.append({"type": "token_usage_record", "payload": {}})
+            for n, row in enumerate(rows):
+                row["ordinal"] = n * 3
+            source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            for i, (date, body, expected) in enumerate((
+                ("1", "First", ["First", "question 1", "answer 1"]),
+                ("8", "Second", ["First", "Second"]),
+                ("1-8", "Dossier", ["Dossier"]),
+            )):
+                summary.write_text(f"## Period of May {date}, 2026\n\n{body}")
+                args.output_root = str(root / str(i))
+                args.replace_summaries = i == 2
+                report = run(args)
+                self.assertEqual(report["policy"]["display_index_id"], sid)
+                self.assertTrue(report["policy"]["display_index_reset_required_after_swap"])
+                source.write_bytes(Path(report["compacted_copy"]).read_bytes())
+                output = list(map(json.loads, source.read_text().splitlines()))
+                ordinals = [row["ordinal"] for row in output]
+                self.assertEqual(ordinals, sorted(set(ordinals)))
+                self.assertGreaterEqual(ordinals[-1], rows[-1]["ordinal"])
+                display = [r["payload"]["item"] for r in output if r["payload"].get("type") == "item_completed"]
+                messages = [r.text for r in collect_rows(source)]
+                self.assertEqual([item["content"][0]["text"] for item in display], messages)
+                self.assertEqual([text.splitlines()[-1] for text in messages], expected + ["question 2", "answer 2"])
+                self.assertEqual([x["id"] for x in display[-2:]], ["question 2", "answer 2"])
+                self.assertEqual(len({x["id"] for x in display}), len(display))
+
+    def test_paginated_v3_rejects_damaged_or_linked_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, _, args = fixture(Path(directory))
+            meta = {"history_mode": "paginated", "id": "12345678-1234-4321-8123-123456789012"}
+            rows = [{"type": "session_meta", "payload": meta}, *map(json.loads, source.read_text().splitlines())]
+            for n, row in enumerate(rows):
+                row["ordinal"] = n
+            for problem in ("ordinal", "linked"):
+                if problem == "ordinal":
+                    rows[-1]["ordinal"] = 1
+                else:
+                    rows[-1]["ordinal"] = len(rows)
+                    meta["history_base"] = {"thread_id": "earlier"}
+                source.write_text("".join(json.dumps(row) + "\n" for row in rows))
+                with self.assertRaisesRegex(SystemExit, problem):
+                    run(args)
+                self.assertFalse(Path(args.output_root).exists())
+
     def test_infer_new_year_before_validating_leap_day(self):
         weeks = parse_weekly_summaries("## Week of Dec 28-Jan 3\n\nA\n## Week of Feb 28-29\n\nB", 2027)
         self.assertEqual(weeks[-1].end.isoformat(), "2028-02-29")
