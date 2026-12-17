@@ -17,6 +17,12 @@ In [our Codex tests](CODEX_SESSION_ANALYSIS.md#resume-timing-aster-2026-12-12),
 cleanup reduced a **166 MB** session to **about 1.3 MB** while keeping all
 401 prompts and their replies.
 
+**Session Survivor can also free up context without using any of your AI
+allowance.** When you finish a task, you can remove tool output generated
+since the last compaction. That leaves more room for your next task when
+you resume in Codex or Claude Code. Cleanup runs locally and keeps the
+conversation. No need to run `/compact` or write a summary yourself.
+
 ## Quick start
 
 To renew memory, follow the [summary guide](SUMMARIES.md). In Claude Code
