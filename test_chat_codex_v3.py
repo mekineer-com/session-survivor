@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
@@ -38,6 +40,45 @@ def fixture(root: Path, days=("2026-05-01", "2026-05-08")):
 
 
 class ChatCodexV3Test(unittest.TestCase):
+    def test_cleanup_and_v3_preserve_image_plan_and_inline_review(self):
+        def item(kind, **data):
+            return {"type": "item_completed", "item": {"type": kind, **data}}
+
+        for mode in ("legacy", "paginated"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                source, _, args = fixture(root)
+                sid = "12345678-1234-4321-8123-123456789012"
+                rows = [{"type": "session_meta", "payload": {"id": sid, "history_mode": mode}}]
+                rows.extend(turn("2026-05-01", "summarized"))
+                review = turn("2026-05-08", "review")
+                start, prompt, reply, end = turn("2026-05-08", "plan")
+                prompt["payload"]["content"].append({"type": "input_image", "image_url": "data:image/png;base64,AA=="})
+                reply["payload"]["content"][0]["text"] = "<proposed_plan>Keep me</proposed_plan>"
+                enter = item("EnteredReviewMode", review="Check this")
+                leave = item("ExitedReviewMode", review_output="Reviewed")
+                if mode == "legacy":
+                    enter = {"type": "entered_review_mode", "review": "Check this"}
+                    leave = {"type": "exited_review_mode", "review_output": "Reviewed"}
+                plan = item("Plan", text="Keep me")
+                def event(payload):
+                    return {"type": "event_msg", "timestamp": start["timestamp"], "payload": payload}
+
+                rows.extend([event(enter), *review[:2], event(leave), *review[2:],
+                             start, prompt, event(plan), reply, end])
+                rows.extend(turn("2026-05-09", "tail"))  # Exercise cleaning, not just untouched tail data.
+                if mode == "paginated":
+                    rows = [dict(r, ordinal=i) for i, r in enumerate(rows)]
+                source.write_text("".join(json.dumps(r) + "\n" for r in rows))
+                subprocess.run([sys.executable, "-B", str(Path(__file__).with_name("chat_codex_session.py")),
+                                str(source), "--output-root", str(root / "chat")], check=True, stdout=subprocess.DEVNULL)
+                for candidate in (root / "chat/compacted/session.jsonl", Path(run(args)["compacted_copy"])):
+                    payloads = [json.loads(line)["payload"] for line in candidate.read_text().splitlines()]
+                    expected = [enter, leave, prompt["payload"], plan, reply["payload"]]
+                    self.assertEqual([p for p in payloads if p in expected], expected, candidate)
+                    self.assertFalse(any(p.get("type") == "agent_message" and
+                                         "<proposed_plan>" in p["message"] for p in payloads))
+
     def test_paginated_summary_display_extension_and_replacement(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

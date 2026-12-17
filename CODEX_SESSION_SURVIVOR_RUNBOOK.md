@@ -132,6 +132,9 @@ and save its current file and hash in a fresh directory. Set `TARGET` to the
 live file, `MANIFEST` to the installed candidate's manifest and `RECOVERY`
 to a new staging filename. Recovery retains the appended work but skips
 the duplicate startup instructions and tools generated after a v3 swap.
+If you switched between Plan and Default on the first turn after the swap
+and later switched back, Codex resumes in the final mode. The restored
+history can omit the instruction that explains the temporary switch.
 Use one pass only. A later compaction or rewind closes this undo window.
 
 ```sh
