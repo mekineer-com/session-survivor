@@ -169,6 +169,20 @@ class ChatPreservationTest(unittest.TestCase):
                            row("user", "next", "s", "How far?"), row("assistant", "reply", "next", "One mile.")]
                 self.assert_replay(records, ["u", "before", "after"])
 
+    def test_replay_segment_ends_at_last_dialogue_when_tool_pair_is_trimmed(self):
+        records = [row("user", "u", None, "Check the map."),
+                   row("assistant", "before", "u", "Looking now."),
+                   row("assistant", "call", "before", [{"type": "tool_use", "id": "read", "name": "Read",
+                                                        "input": {"file_path": "/fictional/map"}}]),
+                   row("user", "result", "call", [{"type": "tool_result", "tool_use_id": "read", "content": "North"}]),
+                   *checkpoint("result", ["u", "before", "call", "result"], trigger="auto"),
+                   row("assistant", "after", "s", "Go north.")]
+        output, _ = candidate(records, 0)
+        self.assertEqual([r["uuid"] for r in output], ["u", "before", "cb-s", "s", "after"])
+        meta = output[2]["compactMetadata"]
+        self.assertEqual(meta["preservedMessages"]["uuids"], ["u", "before"])
+        self.assertEqual(meta["preservedSegment"], {"anchorUuid": "s", "headUuid": "u", "tailUuid": "before"})
+
     def test_compact_without_carried_dialogue(self):
         records = [row("user", "old", None), row("assistant", "a", "old"), *checkpoint("a", []),
                    row("user", "next", "s"), row("assistant", "reply", "next")]
@@ -180,6 +194,45 @@ class ChatPreservationTest(unittest.TestCase):
                    row("user", "u", "earlier", "New question"), row("assistant", "b", "u", "New answer"),
                    *checkpoint("b", ["u", "b"])]
         self.assert_replay(records, ["u", "b"])
+
+    def test_latest_checkpoint_can_recarry_an_earlier_prompt(self):
+        records = [row("user", "old", None, "Map the trail."), row("assistant", "a", "old"),
+                   *checkpoint("a", ["old"], summary="earlier"),
+                   row("user", "u", "earlier", "Add the bridge."), row("assistant", "b", "u"),
+                   *checkpoint("b", ["old", "u"], shape="list")]
+        self.assert_replay(records, ["old", "u"])
+
+    def test_latest_checkpoint_can_belong_to_another_root(self):
+        records = [row("user", "u", None), row("assistant", "a", "u"),
+                   *checkpoint("a", ["a"], summary="earlier"),
+                   row("user", "archive", None), row("assistant", "answer", "archive", "Take the ferry."),
+                   *checkpoint("answer", ["answer"]),
+                   row("user", "next", "earlier", "When?"), row("assistant", "reply", "next", "At noon.")]
+        output, _ = candidate(records, 0)
+        self.assertEqual([r["uuid"] for r in output if r.get("subtype") == "compact_boundary"], ["cb-s"])
+        by_id = {r["uuid"]: r for r in output}
+        self.assertEqual(by_id["s"]["parentUuid"], "cb-s")
+        self.assertEqual(by_id["cb-s"]["compactMetadata"]["preservedMessages"],
+                         {"anchorUuid": "s", "uuids": ["answer"]})
+        self.assertEqual([r["message"]["content"] for r in output if r["uuid"] in ("answer", "s", "next", "reply")],
+                         ["Take the ferry.", "Summary s", "When?", "At noon."])
+
+    def test_tool_pair_across_earlier_compaction_survives_later_compaction(self):
+        for turns, name, inputs in (
+            (0, "AskUserQuestion", {"questions": [{"question": "Which trail?"}]}),
+            (3, "Read", {"file_path": "/fictional/map"}),
+        ):
+            with self.subTest(tool=name, turns=turns):
+                call = [{"type": "tool_use", "id": "t", "name": name, "input": inputs}]
+                result = [{"type": "tool_result", "tool_use_id": "t", "content": "North"}]
+                records = [row("user", "u", None), row("assistant", "call", "u", call),
+                           *checkpoint("call", ["call"], summary="earlier"),
+                           row("user", "result", "earlier", result), row("assistant", "a", "result", "Go north."),
+                           *checkpoint("a", ["a"]), row("user", "next", "s"), row("assistant", "reply", "next")]
+                output, _ = candidate(records, turns)
+                self.assertEqual([r["message"]["content"] for r in output if r["uuid"] in ("call", "result")],
+                                 [call, result])
+                self.assertEqual([r["uuid"] for r in output if r.get("subtype") == "compact_boundary"], ["cb-s"])
 
     def test_interleaved_archives_do_not_supply_the_active_tail_parent(self):
         records = [row("user", "archive", None), row("user", "current", None),
@@ -268,6 +321,17 @@ class ChatPreservationTest(unittest.TestCase):
             self.assertEqual(report["changes"]["dropped_inactive_branch_records"], 0)
             self.assertEqual(candidate(output)[0], output)
             self.assertEqual([r["uuid"] for r in candidate(records, 0)[0]], ["u", "reply"])
+
+        # The reply follows r2, so the follow-up on r1 is off the continuation chain.
+        follow_up = {"type": "text", "text": "Compare the two routes."}
+        one["message"]["content"].append(follow_up)
+        records = [row("user", "u", None), first, second, one, two, row("assistant", "reply", "r2")]
+        detailed, _ = candidate(records, 1)
+        self.assertEqual(detailed[1:], records[1:])
+        dialogue, _ = candidate(records, 0)
+        self.assertEqual([r["uuid"] for r in dialogue], ["u", "r1", "reply"])
+        self.assertEqual(dialogue[1]["message"]["content"], [follow_up])
+        self.assertEqual(dialogue[2]["parentUuid"], "r1")
 
     def test_same_root_tool_rewind_does_not_activate_abandoned_result(self):
         call = [{"type": "tool_use", "id": "call", "name": "Bash", "input": {"command": "x" * 200}},

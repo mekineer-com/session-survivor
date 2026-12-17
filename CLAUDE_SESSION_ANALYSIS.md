@@ -37,14 +37,24 @@ Compaction replay is independent of this count.
 | Record | What ordinary cleanup does |
 | --- | --- |
 | Conversation | Keeps the selected dialogue text and existing summary text without shortening it. Keeps disconnected archives separately. Abandoned replies after a rewind remain in the backup. |
-| Identity | Keeps custom and generated titles, ordered agent selections, session and message IDs, and assistant model information. |
-| Compaction | Keeps the latest boundary and reconnects its summary and surviving carried messages in replay order. Older summaries remain as archival roots. |
+| Identity | Keeps custom and generated titles, ordered agent selections, session IDs, row UUIDs and assistant model information. Rebuilt dialogue does not retain API `message.id` values. |
+| Compaction | Restores the last selected boundary in file order, even outside the newest turn's root. Splices out older boundaries without splitting their tool exchanges. Only summaries on selected paths survive. |
 | Tools and thinking | Removes thinking and completed tool pairs, including those on the replay list. Keeps interactive questions and answers. With explicit detail, long string results are shortened (default 400 characters); list-form message results stay intact. |
 | Follow-ups | Converts queued human prompts to user dialogue outside the detailed turns. A prompt can lack both `humanTurn` and `origin`. |
-| Attachments and rewind | Keeps backup references for retained messages. Actual backup files live separately. Outside detailed turns, removes embedded media and marks a media-only user prompt so the reply does not appear first. |
+| Media | Outside detailed turns, drops embedded media and marks media-only user prompts in place. An image attached to a tool result is not a new prompt. |
+| Rewind | Keeps snapshots tied to surviving messages after the last boundary or carried through it. Without a boundary, all retained messages qualify. Keeps the first eight tracked files per snapshot by default (`--max-tail-file-history-entries`). A delta needs both message references. Backup files live separately. |
 
-The cleaner refuses unfinished tool exchanges. It cannot tell whether a
-completed answer was the end of the task. Resume the original for ongoing work.
+The cleaner checks for unfinished tool exchanges even behind commands,
+notifications and thinking-only rows. It cannot tell whether a completed
+answer was the end of the task. Resume the original for ongoing work.
+
+The latest value wins for each [session setting](chat_claude_session.py)
+in `SESSION_STATE`. Independent records without UUIDs, including agent
+selections, memory changes, content replacements and fork references, stay
+in order unless specifically filtered. Queue bookkeeping and API request
+logs are not conversation. Request blobs can duplicate entire tool results.
+Detailed turns also lose stale `message.usage` counts: a count near the
+context limit triggered another compaction on resume in a 2.1.322 test.
 
 ## What Reaches Claude on Resume
 
@@ -62,6 +72,14 @@ parallel reads, after another turn, and by renamed title. The default
 preserved the dialogue markers in order and removed the completed reads.
 In a separate terminal check we saw the carried reply, expanded summary
 and later exchange, and the follow-up in its original position.
+
+**Audit follow-up (Dec 17).** The latest boundary controls replay even
+with interleaved archives. An unsummarized reply can also be carried
+across two compactions. For a session ending on manual compaction, the
+closing command records keep Claude from inserting a synthetic reply
+after a bare summary. Generated output shares the command's prompt ID;
+pasted lookalikes can be genuine input. Both orders of a constructed
+parallel tool exchange kept text next to the result in the native request.
 
 **Earlier failures at `40044f3` (before the repair).** Each run used a
 fresh home and a localhost Messages API, as in
@@ -127,8 +145,8 @@ human input and selected dialogue independently of that choice. See
   summary is not a new message authored by the user.
 - Native `system/compact_boundary` may reset `parentUuid` to null while
   `logicalParentUuid` links earlier history. Follow that link during active-branch
-  selection; compaction is not a rewind. Keep native preserved-message references
-  resolvable in the retained tail.
+  selection; compaction is not a rewind. Required references on the
+  surviving boundary must resolve regardless of the detailed turn count.
 - Keep complete thinking blocks in full-fidelity recovery. If the chosen
   compaction profile removes them, remove whole blocks, never blank signatures.
 - `custom-title` stores `customTitle` and usually `sessionId`. Keeping dialogue
@@ -142,7 +160,8 @@ human input and selected dialogue independently of that choice. See
 
 The existing [`validate_claude_records`](claude_records.py) checks
 duplicate UUIDs, parent resolution/cycles, meaningful dialogue and tool-result
-ancestry. See [README's Claude profile](README.md#claude) for chat-only maintenance.
+ancestry, including carried calls. It rejects unanswered calls on selected
+paths and in the output. See [README's Claude profile](README.md#claude).
 
 ## Named Main Agents And Memory (2026-10-19)
 

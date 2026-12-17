@@ -117,22 +117,11 @@ def compact_record(obj: dict[str, Any], args: argparse.Namespace, state: dict[st
                 message["content"] = compacted_content
             # Plain user/assistant strings are dialogue, not tool output.
 
-            usage = message.get("usage")
-            if isinstance(usage, dict):
-                reduced = {
-                    k: usage[k]
-                    for k in (
-                        "input_tokens",
-                        "output_tokens",
-                        "cache_creation_input_tokens",
-                        "cache_read_input_tokens",
-                        "service_tier",
-                    )
-                    if k in usage
-                }
-                if reduced != usage:
-                    message["usage"] = reduced
-                    state["message_usage_compacted"] += 1
+            # Usage describes the old context. Replaying it can immediately
+            # trigger another automatic compaction in an otherwise small file.
+            if "usage" in message:
+                del message["usage"]
+                state["message_usage_compacted"] += 1
 
         if "toolUseResult" in item:
             item["toolUseResult"] = compact_tool_use_result(item.get("toolUseResult"), args.max_tool_output_chars, state)
@@ -152,16 +141,17 @@ def compact_record(obj: dict[str, Any], args: argparse.Namespace, state: dict[st
 
 def replay_ids(metadata: dict, by_id: dict) -> list[str]:
     # The explicit list defines replay order, not physical file order or allUuids.
-    if "preservedMessages" in metadata:
-        return metadata["preservedMessages"].get("uuids", [])
+    preserved = metadata.get("preservedMessages") or {}
+    if "uuids" in preserved:
+        return preserved["uuids"]
     segment = metadata.get("preservedSegment")
     if not segment:
         return []
     path = []
-    current = segment["tailUuid"]
+    current = segment.get("tailUuid")
     while current in by_id and len(path) < len(by_id):
         path.append(current)
-        if current == segment["headUuid"]:
+        if current == segment.get("headUuid"):
             return path[::-1]
         current = by_id[current].get("parentUuid")
     raise ValueError("Broken Claude compact segment.")
@@ -174,6 +164,8 @@ def validate_claude_records(records: list[dict[str, Any]], *, require_complete: 
     meaningful = False
 
     for row in records:
+        if not isinstance(row, dict) or not isinstance(row.get("type"), str):
+            raise ValueError("Claude record has no valid type.")
         row_uuid = row.get("uuid")
         if isinstance(row_uuid, str) and row_uuid:
             if row_uuid in uuids:
@@ -228,8 +220,14 @@ def validate_claude_records(records: list[dict[str, Any]], *, require_complete: 
         if row.get("type") != "system" or row.get("subtype") != "compact_boundary":
             continue
         metadata = row.get("compactMetadata") or {}
+        if not isinstance(metadata, dict):
+            raise ValueError("Invalid Claude compact metadata.")
         segment = metadata.get("preservedSegment") or {}
         preserved = metadata.get("preservedMessages") or {}
+        if not isinstance(segment, dict) or not isinstance(preserved, dict):
+            raise ValueError("Invalid Claude compact replay metadata.")
+        if segment and not all(isinstance(segment.get(k), str) for k in ("headUuid", "tailUuid", "anchorUuid")):
+            raise ValueError("Incomplete Claude compact segment.")
         for key in ("uuids", "allUuids"):
             refs = preserved.get(key)
             if key in preserved and (not isinstance(refs, list)

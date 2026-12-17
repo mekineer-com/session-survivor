@@ -13,6 +13,24 @@ def row(kind, uuid, parent, content):
 
 
 class ClaudeRecordPreservationTest(unittest.TestCase):
+    def test_older_boundary_removal_does_not_shift_support_guard(self):
+        records = [row("user", "u", None, "Task"), *checkpoint("u", [], summary="first"),
+                   *checkpoint("first", [], summary="second"), *checkpoint("second", []),
+                   {"type": "system", "uuid": "notice", "parentUuid": "a", "subtype": "turn_duration"},
+                   row("assistant", "a", "s", "Reply")]
+        with self.assertRaisesRegex(ValueError, "post-leaf support"):
+            candidate(records, 0)
+
+    def test_only_carried_history_survives_from_before_the_boundary(self):
+        records = [row("user", "u", None, "Task"),
+                   {"type": "file-history-snapshot", "messageId": "u", "snapshot": {}},
+                   row("assistant", "a", "u", "Done"),
+                   {"type": "file-history-snapshot", "messageId": "a", "snapshot": {}},
+                   *checkpoint("a", ["a"])]
+        for turns in (0, 1):
+            output, _ = candidate(records, turns)
+            self.assertEqual([r["messageId"] for r in output if r["type"] == "file-history-snapshot"], ["a"])
+
     def test_result_across_compaction_requires_a_carried_call(self):
         u = row("user", "u", None, "Check")
         a = row("assistant", "a", "u", [{"type": "tool_use", "id": "read"}])

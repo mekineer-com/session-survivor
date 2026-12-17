@@ -15,6 +15,7 @@ from typing import Any
 from artifact_publish import OUTPUTS, publish_candidate, validate_jsonl_bytes
 from claude_records import (
     backfill_assistant_models,
+    compact_file_history_snapshot,
     compact_record as compact_native_record,
     replay_ids,
     validate_claude_records,
@@ -22,15 +23,17 @@ from claude_records import (
 
 
 DEFAULT_OUTPUT_ROOT = OUTPUTS / "claude-chat-resume"
-# These indexes live outside the conversation chain. Keep the latest session
-# values and the full ordered histories, not every turn's repeated settings.
+# Independent indexes: collapse repeated values; retain unrecognized metadata
+# in order, as Claude's transcript rewriter does.
 SESSION_STATE = {
     "ai-title", "tag", "relocated", "agent-name", "agent-color", "mode",
     "permission-mode", "session-owner", "isolation-latch", "dev-mods", "atis-latch",
     "worktree-state", "bridge-session", "tools-used", "pr-link", "repl-mode",
     "cost-state", "history-suppression", "ended-by-model", "last-prompt",
+    "artifact-autoreact-ledger", "attribution-snapshot", "observer-ref",
 }
-HISTORY_STATE = {"memory-mode", "content-replacement", "fork-context-ref"}
+DISPOSABLE = {"api-request", "api-request-shape", "api-request-blob", "queue-operation", "progress"}
+FILE_HISTORY = {"file-history-snapshot", "file-history-delta"}
 COMMAND_WRAPPER_RE = re.compile(
     r"^\s*<command-name>.*?</command-name>\s*"
     r"<command-message>.*?</command-message>\s*"
@@ -69,7 +72,7 @@ def parse_args() -> argparse.Namespace:
         "--max-tail-file-history-entries",
         type=int,
         default=8,
-        help="Keep at most this many file-history entries in the native safe tail.",
+        help="Keep at most this many tracked files per retained rewind snapshot.",
     )
     parser.add_argument(
         "--show-summary",
@@ -123,31 +126,31 @@ def is_continuation_summary(obj: dict, text: str) -> bool:
 
 
 def prepare_history(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    # Branch selection has already followed logical parents. Detach older
-    # compact roots before counting turns so a second cleanup sees the same roots.
-    boundaries = [row["uuid"] for row in records if row.get("type") == "system"
+    # Splice out superseded boundaries without splitting an exchange whose
+    # call is before a boundary and whose result is after its summary.
+    boundaries = [row for row in records if row.get("type") == "system"
                   and row.get("subtype") == "compact_boundary"]
-    obsolete = set(boundaries[:-1])
+    obsolete = {r["uuid"]: r.get("logicalParentUuid") for r in boundaries[:-1]}
     # A slash command can lack isMeta. Its parent is Claude's own command
     # caveat; matching the wrapper alone would mistake pasted text for a command.
     caveats = set()
-    commands = set()
+    commands = {}
     marked = []
     for row in records:
-        if row.get("uuid") in obsolete:
+        if row.get("uuid") in obsolete or (not row.get("uuid") and row["type"] in DISPOSABLE):
             continue
-        if row.get("parentUuid") in obsolete:
-            row = dict(row, parentUuid=None)
-        if row.get("logicalParentUuid") in obsolete:
-            row = dict(row, logicalParentUuid=None)
+        for link in ("parentUuid", "logicalParentUuid"):
+            while row.get(link) in obsolete:
+                row = dict(row, **{link: obsolete[row[link]]})
         if row.get("type") == "user":
             _, text = dialogue_content(row["message"]["content"])
             if row.get("isMeta") and text.startswith("<local-command-caveat>"):
                 caveats.add(row["uuid"])
             elif row.get("parentUuid") in caveats and COMMAND_WRAPPER_RE.fullmatch(text):
-                commands.add(row["uuid"])
+                commands[row["uuid"]] = row.get("promptId")
                 row = dict(row, isMeta=True)
-            elif row.get("parentUuid") in commands and text.startswith(("<local-command-stdout>", "<local-command-stderr>")):
+            elif (row.get("promptId") and row["promptId"] == commands.get(row.get("parentUuid"))
+                  and text.startswith(("<local-command-stdout>", "<local-command-stderr>"))):
                 row = dict(row, isMeta=True)
         marked.append(row)
     return marked
@@ -155,13 +158,20 @@ def prepare_history(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def queued_prompt(row: dict[str, Any]) -> dict[str, Any] | None:
     item = row.get("attachment") or {}
+    if not isinstance(item, dict):
+        raise ValueError("Invalid Claude attachment.")
     if item.get("type") != "queued_command" or item.get("isMeta"):
         return None
-    origin = (item.get("origin") or {}).get("kind")
+    source = item.get("origin") or {}
+    if not isinstance(source, dict):
+        raise ValueError("Invalid Claude queued prompt origin.")
+    origin = source.get("kind")
     if origin not in (None, "human") or not (
         item.get("commandMode") == "prompt" or item.get("humanTurn") or origin == "human"
     ):
         return None
+    if not isinstance(item.get("prompt"), (str, list)):
+        raise ValueError("Missing Claude queued prompt.")
     return dict(row, type="user", message={"role": "user", "content": item["prompt"]})
 
 
@@ -221,8 +231,14 @@ def chat_envelope_fields(obj: dict[str, Any], defaults: dict[str, str]) -> dict[
     return out
 
 
+def has_media(content: Any) -> bool:
+    return isinstance(content, list) and any(
+        isinstance(block, dict) and block.get("type") in ("image", "document") for block in content
+    )
+
+
 def is_user_turn_start(obj: dict[str, Any]) -> bool:
-    if obj.get("type") != "user" or obj.get("isCompactSummary"):
+    if obj.get("type") != "user" or obj.get("isCompactSummary") or obj.get("isMeta"):
         return False
     message = obj.get("message")
     if not isinstance(message, dict) or message.get("role") != "user":
@@ -233,7 +249,27 @@ def is_user_turn_start(obj: dict[str, Any]) -> bool:
     ):
         return False
     _, text = dialogue_content(content)
-    return bool(text and not is_meta_noise(obj, text) and not is_continuation_summary(obj, text))
+    return bool((text or has_media(content)) and not is_meta_noise(obj, text)
+                and not is_continuation_summary(obj, text))
+
+
+def check_finished(records: list[dict]) -> None:
+    """A command, notification or thinking-only fragment isn't a final answer."""
+    for row in reversed(records):
+        if row.get("type") not in ("user", "assistant") or row.get("isMeta") or row.get("isSidechain"):
+            continue
+        content = row["message"]["content"]
+        _, text = dialogue_content(content)
+        if is_meta_noise(row, text) or is_continuation_summary(row, text):
+            continue
+        if row["type"] == "user" and text.startswith(("<local-command-stdout>", "<local-command-stderr>")):
+            continue
+        if isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            if not row.get("toolEndsTurn"):
+                raise ValueError("Claude has an unfinished tool turn. Resume the original before cleanup.")
+            return
+        if text or has_media(content):
+            return
 
 
 def conversation_roots(records: list[dict[str, Any]]) -> dict[str, str]:
@@ -347,14 +383,12 @@ def active_branch_records(records: list[dict[str, Any]], state: dict[str, int]) 
                 pending.append(child)
 
     selected = [row for row in records if not row.get("uuid") or row.get("uuid") in active]
-    state["_post_leaf_start_index"] = next(
-        (idx for idx, row in enumerate(selected) if row.get("uuid") in support), len(selected)
-    )
+    state["_post_leaf_support"] = support
     state["dropped_inactive_branch_records"] = len(records) - len(selected)
     return selected
 
 
-def restore_checkpoint(records: list[dict], boundary: dict, kept: dict) -> None:
+def restore_checkpoint(records: list[dict], boundary: dict, kept: dict) -> set[str]:
     """Rebuild the latest replay map after dialogue filtering, not from the turn count."""
     by_id = {row["uuid"]: row for row in records if row.get("uuid")}
     marker = copy.deepcopy(boundary)
@@ -362,15 +396,14 @@ def restore_checkpoint(records: list[dict], boundary: dict, kept: dict) -> None:
     marker["parentUuid"] = None
     parent = marker.get("logicalParentUuid")
     while parent is not None and parent not in kept:
-        row = by_id[parent]
-        parent = row.get("parentUuid") or row.get("logicalParentUuid")
+        parent = by_id[parent].get("parentUuid")
     marker["logicalParentUuid"] = parent
     meta = marker.get("compactMetadata") or {}
     replay = meta.get("preservedMessages") or {}
     segment = meta.get("preservedSegment") or {}
     anchor = replay.get("anchorUuid") or segment.get("anchorUuid")
     position = records.index(boundary)
-    prior = {row["uuid"] for row in records[:position]}
+    prior = {row["uuid"] for row in records[:position] if row.get("uuid")}
     if not anchor:
         anchor = next((r["uuid"] for r in records[position + 1:] if r.get("isCompactSummary")), None)
     if anchor in prior or anchor not in kept or not kept[anchor].get("isCompactSummary"):
@@ -378,7 +411,7 @@ def restore_checkpoint(records: list[dict], boundary: dict, kept: dict) -> None:
     kept[uid] = marker
     # Keep native setup between boundary and summary if the detailed tail includes it.
     summary = kept[anchor]
-    if summary.get("parentUuid") not in kept or summary.get("parentUuid") == parent:
+    if summary.get("parentUuid") not in kept or summary.get("parentUuid") in prior:
         summary["parentUuid"] = uid
 
     listed = replay_ids(meta, by_id)
@@ -396,12 +429,22 @@ def restore_checkpoint(records: list[dict], boundary: dict, kept: dict) -> None:
     else:
         meta.pop("preservedMessages", None)
         meta.pop("preservedSegment", None)
+    return set(carried)
 
 
 def safe_tail_start_index(records: list[dict[str, Any]], tail_turns: int) -> int:
     if tail_turns <= 0:
         for idx in range(len(records) - 1, -1, -1):
             if records[idx].get("type") in ("user", "assistant"):
+                # A bare summary at EOF makes Claude synthesize an interrupted
+                # turn. Keep the closing /compact command, not the previous task.
+                if idx >= 2 and records[idx].get("isMeta"):
+                    caveat, command, output = records[idx - 2:idx + 1]
+                    _, text = dialogue_content(command.get("message", {}).get("content"))
+                    if (command.get("isMeta") and text.startswith("<command-name>/compact</command-name>")
+                            and command.get("parentUuid") == caveat.get("uuid")
+                            and output.get("parentUuid") == command.get("uuid")):
+                        return idx - 2
                 return idx + 1
         return len(records)
 
@@ -434,26 +477,21 @@ def compact_native_tail_records(
     }
 
     compacted: list[dict[str, Any]] = []
-    parent_rewritten = False
+    tail_ids = {r["uuid"] for r in records if r.get("uuid")}
     for obj in records:
-        if obj.get("type") == "custom-title":
-            state["safe_tail_custom_title_dropped"] += 1
-            continue
         row = compact_native_record(obj, tail_args, tail_state)
-        if not parent_rewritten and isinstance(row.get("uuid"), str):
+        if row.get("uuid") and row.get("parentUuid") not in tail_ids and row.get("subtype") != "compact_boundary":
             if parent_uuid:
                 row["parentUuid"] = parent_uuid
                 state["safe_tail_parent_rewritten"] += 1
             else:
                 row.pop("parentUuid", None)
-            parent_rewritten = True
         compacted.append(row)
 
     state["safe_tail_thinking_blocks_removed"] = tail_state["thinking_blocks_removed"]
     state["safe_tail_tool_outputs_truncated"] = tail_state["tool_outputs_truncated"]
     state["safe_tail_local_command_truncated"] = tail_state["local_command_truncated"]
     state["safe_tail_message_usage_compacted"] = tail_state["message_usage_compacted"]
-    state["safe_tail_file_history_snapshots_compacted"] = tail_state["file_history_snapshots_compacted"]
     return compacted
 
 
@@ -496,13 +534,9 @@ def compact_chat_records(
         if item_type == "attachment":
             obj = queued_prompt(obj)
             if obj is None:
-                state["dropped_non_chat_type"] += 1
                 continue
             item_type = "user"
-        if item_type in ("custom-title", "agent-setting"):
-            continue
         if item_type not in ("user", "assistant"):
-            state["dropped_non_chat_type"] += 1
             continue
 
         message = obj["message"]
@@ -514,9 +548,7 @@ def compact_chat_records(
                 block.get("type") == "text" or block.get("id") in questions
                 or block.get("tool_use_id") in questions
             )]
-        if not resume_content and role == "user" and isinstance(raw_content, list) and any(
-            block.get("type") in ("image", "document") for block in raw_content if isinstance(block, dict)
-        ):
+        if role == "user" and not text and has_media(raw_content) and is_user_turn_start(obj):
             # Retain the user's place in the exchange, not the embedded file.
             resume_content = "[Media omitted by Session Survivor]"
         if not resume_content:
@@ -554,11 +586,9 @@ def compact_chat_records(
             row["isCompactSummary"] = True
             row["isVisibleInTranscriptOnly"] = True
         row.update(chat_envelope_fields(obj, session_defaults))
-        # Keep compact-summary rows as hard resume anchors: no parent chain.
-        if compact_summary:
-            row.pop("parentUuid", None)
-        # Reconnect within this segment, never across an archived root.
-        elif root in last_kept_uuids:
+        # Reconnect within the selected chain only. restore_checkpoint
+        # attaches the active summary to its own boundary.
+        if root in last_kept_uuids:
             row["parentUuid"] = last_kept_uuids[root]
         else:
             row.pop("parentUuid", None)
@@ -618,44 +648,44 @@ def main() -> int:
     }
     records = active_branch_records(records, state)
     validate_claude_records(records)
+    selected_count = len(records)
     records = prepare_history(records)
     roots = conversation_roots(records)
     leaf = next(row for row in reversed(records) if row.get("type") in ("user", "assistant") and not row.get("isSidechain"))
-    content = leaf["message"]["content"]
-    if isinstance(content, list) and not leaf.get("toolEndsTurn") and any(
-        isinstance(block, dict) and block.get("type") == "tool_result" for block in content
-    ):
-        raise ValueError("Claude has an unfinished tool turn. Resume the original before cleanup.")
     current_root = roots[leaf["uuid"]]
     current_records = [row for row in records if roots.get(row.get("uuid")) == current_root]
-    boundary = next((row for row in reversed(current_records)
+    check_finished(current_records)
+    # Claude applies the last boundary in file order, even if the newest
+    # dialogue belongs to a different, interleaved conversation root.
+    boundary = next((row for row in reversed(records)
                      if row.get("type") == "system" and row.get("subtype") == "compact_boundary"), None)
     current_tail_start = safe_tail_start_index(current_records, args.safe_tail_turns)
     tail_start = (next(idx for idx, row in enumerate(records) if row is current_records[current_tail_start])
                   if current_tail_start < len(current_records)
                   else next(idx for idx, row in enumerate(records) if row is leaf) + 1)
-    if state.pop("_post_leaf_start_index", len(records)) < tail_start:
+    support = state.pop("_post_leaf_support")
+    if any(row.get("uuid") in support for row in records[:tail_start]):
         raise ValueError("Native post-leaf support precedes the requested tail; use a larger native tail.")
     old_records = [row for idx, row in enumerate(records)
                    if idx < tail_start or (row.get("uuid") and roots[row["uuid"]] != current_root)]
     tail_records = [row for row in records[tail_start:]
-                    if not row.get("uuid") or roots[row["uuid"]] == current_root]
+                    if row.get("uuid") and roots[row["uuid"]] == current_root]
     state["kept_safe_tail_turns"] = min(args.safe_tail_turns, sum(1 for obj in current_records if is_user_turn_start(obj)))
 
     chat_rows = compact_chat_records(old_records, records, source, state, roots)
-    tail_root = roots.get(next((row["uuid"] for row in tail_records if row.get("uuid")), None))
     tail_parent_uuid = next((row["uuid"] for row in reversed(chat_rows)
-                             if row.get("uuid") and roots.get(row["uuid"]) == tail_root), None)
+                             if row.get("uuid") and roots.get(row["uuid"]) == current_root), None)
     safe_tail = compact_native_tail_records(tail_records, tail_parent_uuid, args, state)
     state["kept_safe_tail_records"] = len(safe_tail)
     kept = {row["uuid"]: row for row in chat_rows + safe_tail if row.get("uuid")}
+    history_ids = set(kept)
     if boundary:
-        restore_checkpoint(current_records, boundary, kept)
-    native_by_source = {id(source_row): row for source_row, row in zip(
-        (row for row in tail_records if row.get("type") != "custom-title"), safe_tail)
-        if not row.get("uuid")}
+        carried = restore_checkpoint(records, boundary, kept)
+        history_ids = carried | {r["uuid"] for r in records[records.index(boundary):] if r.get("uuid") in kept}
     latest = {row["type"]: row for row in records if row["type"] in SESSION_STATE}
+    state["safe_tail_custom_title_dropped"] = sum(row["type"] == "custom-title" for row in records[tail_start:])
     compacted = [row for row in chat_rows if not row.get("uuid")]
+    history_stats = {"file_history_snapshots_compacted": 0}
     # Keep physical order even when archived dialogue is interleaved with the native tail.
     for source_row in records:
         if source_row.get("type") == "agent-setting":
@@ -663,19 +693,30 @@ def main() -> int:
             state["kept_agent_settings"] += 1
             continue
         kind = source_row["type"]
-        if kind == "queue-operation" and source_row.get("reason") == "absorbed_mid_turn":
+        if kind in FILE_HISTORY:
+            if source_row.get("messageId") not in history_ids:
+                continue
+            if kind == "file-history-delta":
+                if source_row.get("snapshotMessageId") in history_ids:
+                    compacted.append(source_row)
+            else:
+                snapshot = compact_file_history_snapshot(source_row.get("snapshot"), args.max_tail_file_history_entries, history_stats)
+                compacted.append(dict(source_row, snapshot=snapshot))
             continue
         if kind in SESSION_STATE:
             if source_row is latest[kind]:
                 compacted.append(source_row)
             continue
-        if kind in HISTORY_STATE or (kind in ("file-history-snapshot", "file-history-delta")
-                                     and source_row.get("messageId") in kept):
+        # Preserve independent records not understood by this version, in order.
+        if not source_row.get("uuid") and kind != "custom-title":
             compacted.append(source_row)
             continue
-        row = native_by_source.get(id(source_row), kept.get(source_row.get("uuid")))
+        row = kept.get(source_row.get("uuid"))
         if row is not None:
             compacted.append(row)
+    state["safe_tail_file_history_snapshots_compacted"] = history_stats["file_history_snapshots_compacted"]
+    state["dropped_non_chat_type"] = (selected_count - len(compacted) - state["dropped_non_text"]
+                                      - state["dropped_meta_noise"])
     state["assistant_models_backfilled"] = backfill_assistant_models(compacted, records)
     validate_claude_records(compacted)
     warnings: list[str] = []

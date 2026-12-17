@@ -38,7 +38,7 @@ def main():
             body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
             requests.append({'path': self.path, 'body': body})
             anthropic = '/messages' in self.path
-            message = {'id': 'msg_synthetic', 'type': 'message', 'role': 'assistant',
+            message = {'id': f'msg_synthetic_{len(requests)}', 'type': 'message', 'role': 'assistant',
                        'model': body.get('model', 'probe'),
                        'content': [{'type': 'text', 'text': REPLY}],
                        'stop_reason': 'end_turn', 'stop_sequence': None,
