@@ -65,7 +65,13 @@ class ClaudeSessionTest(unittest.TestCase):
                    row("user", "cmd", "hint", "<command-name>/rename</command-name><command-message>rename</command-message>"
                        "<command-args>Atlas</command-args>", promptId="cmd"),
                    row("user", "paste", "cmd", pasted, promptId="human")]
-        self.assertEqual(candidate(records, 0)[0][-1]["message"]["content"], pasted)
+        for ids in (True, False):
+            if not ids:
+                for r in records:
+                    r.pop("promptId", None)
+            output, _ = candidate([*records, row("assistant", "ack", "paste", "Seen")], 0)
+            self.assertEqual(output[-2]["message"]["content"], pasted)
+            self.assertFalse(output[-2].get("isMeta"))
 
     def test_ending_manual_compact_keeps_its_controls_as_metadata(self):
         command = "<command-name>/compact</command-name><command-message>compact</command-message><command-args></command-args>"
@@ -79,6 +85,20 @@ class ClaudeSessionTest(unittest.TestCase):
         self.assertEqual([r["uuid"] for r in output[-3:]], ["hint", "cmd", "out"])
         self.assertTrue(all(r.get("isMeta") for r in output[-3:]))
         self.assertEqual(candidate(output, 0)[0], output)
+        # A second local command must not make Claude treat the summary as
+        # an unanswered prompt, even in older files without prompt IDs.
+        rename = command.replace("compact", "rename")
+        records += [row("user", "h2", "out", "<local-command-caveat>Local</local-command-caveat>", isMeta=True),
+                    row("user", "rename", "h2", rename),
+                    {"type": "system", "subtype": "local_command", "uuid": "done", "parentUuid": "rename"}]
+        for ids in (True, False):
+            if not ids:
+                for r in records:
+                    r.pop("promptId", None)
+            for turns in (0, 1):
+                output, _ = candidate(records, turns)
+                self.assertEqual([r["uuid"] for r in output[-6:]], ["hint", "cmd", "out", "h2", "rename", "done"])
+                self.assertTrue(all(r.get("isMeta") for r in output[-6:-1]))
 
     def test_real_media_starts_a_turn_but_media_in_tool_output_does_not(self):
         image = {"type": "image", "source": "fixture"}
@@ -146,8 +166,12 @@ class ClaudeSessionTest(unittest.TestCase):
                    row("user", "n", "a", "<task-notification>event</task-notification>", isMeta=True)]
         for uid in ("x", "y"):
             records.append({"type": "system", "uuid": uid, "parentUuid": "n", "subtype": "turn_duration"})
-        output, _ = candidate(records, 0)
-        self.assertEqual([r["parentUuid"] for r in output[-2:]], ["a", "a"])
+        for meta, parent in [(True, "n"), (False, "a")]:
+            # Explicit metadata stays with the trailing controls. A notification
+            # identified only by origin is filtered during dialogue cleanup.
+            records[2].update(isMeta=meta, origin={"kind": "task-notification"})
+            output, _ = candidate(records, 0)
+            self.assertEqual([r["parentUuid"] for r in output[-2:]], [parent, parent])
 
     def test_only_human_queued_prompts_survive_once_in_order(self):
         prompt = "Include the islands"

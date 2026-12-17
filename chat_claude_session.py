@@ -147,9 +147,13 @@ def prepare_history(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             if row.get("isMeta") and text.startswith("<local-command-caveat>"):
                 caveats.add(row["uuid"])
             elif row.get("parentUuid") in caveats and COMMAND_WRAPPER_RE.fullmatch(text):
-                commands[row["uuid"]] = row.get("promptId")
+                # An ID-less /compact writes its own stdout as a user row.
+                # Other commands (e.g. /rename) can be followed by a real paste.
+                if row.get("promptId") or text.startswith("<command-name>/compact</command-name>"):
+                    commands[row["uuid"]] = row.get("promptId")
                 row = dict(row, isMeta=True)
-            elif (row.get("promptId") and row["promptId"] == commands.get(row.get("parentUuid"))
+            elif (row.get("parentUuid") in commands and row.get("promptId") == commands[row["parentUuid"]]
+                  and not row.get("promptSource") and not row.get("turnOrigin")
                   and text.startswith(("<local-command-stdout>", "<local-command-stderr>"))):
                 row = dict(row, isMeta=True)
         marked.append(row)
@@ -434,17 +438,9 @@ def restore_checkpoint(records: list[dict], boundary: dict, kept: dict) -> set[s
 
 def safe_tail_start_index(records: list[dict[str, Any]], tail_turns: int) -> int:
     if tail_turns <= 0:
+        # Keep trailing controls so Claude doesn't infer an unanswered prompt.
         for idx in range(len(records) - 1, -1, -1):
-            if records[idx].get("type") in ("user", "assistant"):
-                # A bare summary at EOF makes Claude synthesize an interrupted
-                # turn. Keep the closing /compact command, not the previous task.
-                if idx >= 2 and records[idx].get("isMeta"):
-                    caveat, command, output = records[idx - 2:idx + 1]
-                    _, text = dialogue_content(command.get("message", {}).get("content"))
-                    if (command.get("isMeta") and text.startswith("<command-name>/compact</command-name>")
-                            and command.get("parentUuid") == caveat.get("uuid")
-                            and output.get("parentUuid") == command.get("uuid")):
-                        return idx - 2
+            if records[idx].get("type") in ("user", "assistant") and not records[idx].get("isMeta"):
                 return idx + 1
         return len(records)
 
