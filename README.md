@@ -19,18 +19,32 @@ cleanup reduced a **166 MB** session to **about 1.3 MB** while keeping all
 
 ## Quick start
 
-To rebuild memory, follow the [summary guide](SUMMARIES.md).
-To shrink the file and keep the conversation, use the cleanup commands below.
+To rebuild memory in legacy Codex or Grok Build sessions, follow the
+[summary guide](SUMMARIES.md). Claude Code and paginated Codex sessions
+support ordinary cleanup only.
+
+To shrink the file and keep the conversation without writing a new
+summary, use the cleanup commands below.
+
+**Use ordinary Codex or Claude cleanup between tasks.** It can remove tool
+output even from the task you just finished. If a finding you need later
+appears only in a tool result, record it in the conversation or project notes
+before closing the session.
 
 | CLI | Session to select |
 | --- | --- |
 | [Codex](#codex) | Current rollout in `~/.codex/sessions/` |
-| [Claude Code](#claude) | Session file in `~/.claude/projects/` |
+| [Claude Code](#claude) | `~/.claude/projects/<project>/<session-id>.jsonl` |
 | [Grok Build](#grok-build) | Whole session directory in `~/.grok/sessions/` |
 
-Close the session. From the repository root, run the command for your CLI
-using Python 3.11+ on a Unix-like system. Substitute your own paths and use a
-fresh, private output folder outside the session. For unfinished Codex work,
+If you don't know the Claude session ID, search the project's JSONL files
+for a distinctive phrase from your most recent prompt. Check the last few
+messages to confirm you found the right conversation.
+
+Close the session and make sure its process has stopped. From the repository
+root, run the command for your CLI using Python 3.11+ on a Unix-like
+system. Substitute your own paths and use a fresh, private output folder
+outside the session. For unfinished Codex work,
 add `--keep-current-span`. For Grok with summaries, add `--current-chat-only`.
 
 ```sh
@@ -39,15 +53,12 @@ python3 chat_claude_session.py /path/to/claude.jsonl --output-root outputs/claud
 python3 chat_grok_session.py /path/to/grok/session-uuid --output-root outputs/grok-1
 ```
 
-Look in the output folder for the backup, the proposed replacement
-(the **candidate**) and a manifest listing their checksums. `--show-summary`
-prints a cleanup report. Use `--help` to see all options.
+The command leaves the original in place. The output folder contains a
+backup, a proposed replacement (the **candidate**) and a manifest listing
+their checksums. `--show-summary` prints a cleanup report. Use `--help` to
+see all options. To finish, [check and install the candidate](#check-and-install).
 
 ## Difficulties
-
-**Which sessions support memory renewal?** [V3](#summary-policy) rebuilds
-legacy Codex sessions and Grok Build sessions (oldest exchanges first).
-Claude Code and paginated Codex sessions support ordinary cleanup only.
 
 **What you can scroll back to and what the agent remembers are different.**
 As a conversation grows, the coding tool summarizes older exchanges to fit
@@ -78,14 +89,21 @@ prompts disagree, stop and check the original before proceeding.
 
 ### Claude
 
-Cleanup keeps the selected conversation, native summaries, session title and
-named agent. Alternate replies abandoned by a rewind stay only in the backup.
-Older attachments, file snapshots and tool results are removed. By default
-the most recent turn retains more detail, but thinking blocks are removed
-and large tool results shortened. Use `--safe-tail-turns N` to keep more
-turns in this form, or `--safe-tail-turns 0` for dialogue only.
+Claude sometimes leaves recent replies out of its summary and carries them
+forward separately. Cleanup keeps that dialogue, the summaries, your queued
+follow-ups, the session title and the selected agent.
 
-For forks, redirects and supporting files, see [Claude session storage](CLAUDE_SESSION_ANALYSIS.md).
+By default, cleanup removes thinking and ordinary tool exchanges even from
+the last reply. It also removes embedded images and documents. The backup
+keeps those attachments and any replies you abandoned by rewinding.
+
+To keep the last turn's tool calls with shortened results, add
+`--safe-tail-turns 1` (the previous default). A follow-up queued during
+Claude's reply belongs to that same turn. If you're still working on the
+task, skip cleanup and resume the original session.
+
+See [what cleanup keeps](CLAUDE_SESSION_ANALYSIS.md#ordinary-cleanup)
+and [how to verify Claude has stopped](CLAUDE_SESSION_ANALYSIS.md#closed-means-no-process).
 
 ### Grok Build
 
