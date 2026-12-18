@@ -183,25 +183,25 @@ class ChatCodexSessionTest(unittest.TestCase):
         setup = message("initial setup", "developer")
         for prefix in ([], command):
             rows = prefix + [start, setup, message("undo me"), undo, start, message("next")]
-            header, turns, _ = split_session_objects(rows, apply_rewinds=True)
+            header, turns, _, _ = split_session_objects(rows, apply_rewinds=True)
             self.assertEqual(header + sum(turns, []), prefix + [setup, start, message("next")])
 
         # A missing display event in an untouched turn does not make this cut ambiguous.
         prior = [start, message("keep"), {"type": "event_msg", "payload": {"type": "user_message", "message": "keep"}},
                  message("follow-up")]
         rows = prior + [message("<turn_aborted>stopped</turn_aborted>"), start, plan, message("undo me"), undo]
-        _, turns, _ = split_session_objects(rows, apply_rewinds=True)
+        _, turns, _, _ = split_session_objects(rows, apply_rewinds=True)
         self.assertEqual(turns, [prior + [plan]])
 
         settings = {"type": "event_msg", "payload": {"type": "thread_settings_applied"}}
         later = [start, message("next")]
         for state in ([plan, settings], [settings, plan]):
             rows = prior + [start, *state, message("undo me"), undo, *later]
-            _, turns, _ = split_session_objects(rows, apply_rewinds=True)
+            _, turns, _, _ = split_session_objects(rows, apply_rewinds=True)
             self.assertEqual(turns, [prior + state, later])
         replacement = {"type": "turn_context", "payload": {"model": "replacement"}}
         rows = prior + [start, plan, message("undo me"), undo, start, replacement, message("next")]
-        _, turns, _ = split_session_objects(rows, apply_rewinds=True)
+        _, turns, _, _ = split_session_objects(rows, apply_rewinds=True)
         self.assertEqual(turns, [prior, [start, replacement, message("next")]])
 
     def test_cleanup_preserves_latest_settings_per_thread_in_source_order(self):
@@ -215,7 +215,7 @@ class ChatCodexSessionTest(unittest.TestCase):
         ctx = {"type": "turn_context", "payload": {"model": "fictional"}}
         undo = {"type": "event_msg", "payload": {"type": "thread_rolled_back", "num_turns": 1}}
         for mode in ("paginated", "legacy"):
-            for case in ("first", "whole", "follow-up", "none"):
+            for case in ("first", "settings-first", "whole", "follow-up", "none"):
                 with self.subTest(mode=mode, case=case), tempfile.TemporaryDirectory() as directory:
                     source, _, args, paths = candidate_fixture(Path(directory))
                     start, ask, answer, end, *later = map(json.loads, source.read_text().splitlines())
@@ -225,7 +225,8 @@ class ChatCodexSessionTest(unittest.TestCase):
                     rows += [start, old]
                     if case == "follow-up":
                         rows += [ask, answer, ask]
-                    rows += [ctx, own, other]
+                    expected = [own, ctx, other] if case == "settings-first" else [ctx, own, other]
+                    rows += expected
                     if case != "follow-up":
                         rows += [ask, answer]
                     rows.append(end)
@@ -239,7 +240,7 @@ class ChatCodexSessionTest(unittest.TestCase):
                     result = list(map(json.loads, paths[1].read_text().splitlines()))
                     state = [r["payload"] for r in result if r["type"] == "turn_context"
                              or r["payload"].get("type") == "thread_settings_applied"]
-                    self.assertEqual(state, [r["payload"] for r in (ctx, own, other)])
+                    self.assertEqual(state, [r["payload"] for r in expected])
 
     def test_skill_fragment_is_not_an_extra_prompt(self):
         content = [{"type": "input_text", "text": "invoke"}, {"type": "input_text", "text": "<skill>example</skill>"}]

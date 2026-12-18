@@ -365,7 +365,7 @@ def turn_start_timestamp(turn: list[dict[str, Any]]) -> str | None:
 
 def split_session_objects(
     records: Iterable[dict[str, Any]], *, apply_rewinds: bool
-) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]], int]:
+) -> tuple[list[dict[str, Any]], list[list[dict[str, Any]]], int, dict[str | None, dict[str, Any]]]:
     """Resolve counted undos on native turns, before filtering can change what they count."""
     header: list[dict[str, Any]] = []
     turns: list[list[dict[str, Any]]] = []
@@ -396,6 +396,7 @@ def split_session_objects(
                         # An initial shell command is a turn, but not a counted prompt.
                         at_first_prompt = True
                         prior = turns[-1] if turns else header
+                        # Settings can precede turn_context. Appending them later breaks ordinal order.
                         prior.extend(row for row in turn[:offsets[0]]
                                      if row["type"] != "event_msg" or is_thread_settings(row))
                     continue
@@ -434,7 +435,8 @@ def split_session_objects(
         restored_contexts.discard(id(last_state[("turn_context", None)]))
         for rows in chain([header], turns):
             rows[:] = [r for r in rows if id(r) not in restored_contexts]
-    return header, turns, withdrawn
+    settings = {thread_id: row for (kind, thread_id), row in last_state.items() if kind == "event_msg"}
+    return header, turns, withdrawn, settings
 
 
 def pre_boundary_payload_rows(header: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -769,7 +771,7 @@ def main() -> int:
     if paginated:
         validate_paginated(records)
 
-    header_rows, turns, withdrawn = split_session_objects(records, apply_rewinds=not args.keep_current_span)
+    header_rows, turns, withdrawn, latest = split_session_objects(records, apply_rewinds=not args.keep_current_span)
     state["rewound_user_messages_removed"] = withdrawn
     if not turns:
         raise SystemExit("Input session has no task_started turns; refusing chat compaction output.")
@@ -799,7 +801,6 @@ def main() -> int:
     old_history_rows = header_rows + chat_rows
     if not args.keep_current_span or split:
         # A later v3 import needs the latest snapshot, not every settings change.
-        latest = {r["payload"].get("thread_id"): r for r in records if is_thread_settings(r)}
         old_history_rows = [r for r in old_history_rows if not is_thread_settings(r)
                             or r is latest[r["payload"].get("thread_id")]]
         old_history_rows = apply_old_compacted_anchor_policy(

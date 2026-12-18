@@ -401,14 +401,16 @@ def replacement_day(unit: OldUnit, weeks: list[WeekBlock], replace: bool) -> dat
     return None
 
 
-def restore_settings(records: list[dict[str, Any]], header: list[dict[str, Any]]) -> None:
+def restore_settings(records: list[dict[str, Any]], header: list[dict[str, Any]],
+                     latest: dict[str | None, dict[str, Any]]) -> None:
     # Keeping turn_context would suppress fresh setup. Save the tool version
     # in session metadata and retain the thread's own settings snapshot.
     meta = next((r["payload"] for r in header if r["type"] == "session_meta"), None)
     if meta is None:
         return
     version = meta.get("multi_agent_version")
-    settings = tools = None
+    settings = latest.get(meta.get("id"))
+    tools = None
     for row in reversed(records):
         payload = row["payload"]
         if row["type"] == "compacted":
@@ -417,9 +419,6 @@ def restore_settings(records: list[dict[str, Any]], header: list[dict[str, Any]]
                 tools = payload.get("dynamic_tools")
         elif row["type"] == "dynamic_tools_updated" and tools is None:
             tools = payload
-        elif (row["type"] == "event_msg" and payload.get("type") == "thread_settings_applied"
-              and payload.get("thread_id") == meta.get("id") and settings is None):
-            settings = row
         if version is None and row["type"] in {"turn_context", "compacted"}:
             version = payload.get("multi_agent_version")
         if tools and tools.get("thread_id") != meta.get("id"):
@@ -491,7 +490,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     if warnings:
         raise SystemExit("Input session format drift: " + " | ".join(warnings))
 
-    header_rows, turns, withdrawn = split_session_objects(records, apply_rewinds=True)
+    header_rows, turns, withdrawn, latest = split_session_objects(records, apply_rewinds=True)
     if not turns:
         raise SystemExit("Input session has no task_started turns.")
 
@@ -511,7 +510,7 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         raise SystemExit(f"No week blocks parsed from summary file: {summary_file}")
 
     header_rows = dialogue_rows(header_rows, paginated=paginated)
-    restore_settings(records, header_rows)
+    restore_settings(records, header_rows, latest)
     units = make_old_units(header_rows, [dialogue_rows(turn, paginated=paginated) for turn in turns], all_turn_dts)
     # A trailing /compact or interrupted empty turn must not consume a protected slot.
     exchanges = [i for i, unit in enumerate(units) if any(map(is_user_assistant_message_row, unit.rows))]

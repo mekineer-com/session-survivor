@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import unittest
 
 from chat_codex_v3 import build_synthetic_week_turn, make_old_units, parse_weekly_summaries, run
-from codex_safety import recovery_bytes
+from codex_safety import display_index_id, recovery_bytes
 from export_codex_summary_source import ChatRow, collect_rows, write_exports
 
 
@@ -152,6 +152,16 @@ class ChatCodexV3Test(unittest.TestCase):
             detached.write_text("".join(json.dumps(dict(r, ordinal=i)) + "\n" for i, r in enumerate(rows)))
             args.session = str(detached)
             self.assertEqual(run(args)["policy"]["display_index_id"], file_id)
+
+            malformed = detached.with_name(detached.name.replace(file_id, "not-a-uuid"))
+            detached.rename(malformed)
+            with self.assertRaisesRegex(SystemExit, "file ID"):
+                display_index_id(malformed)
+
+            rows[0]["payload"]["history_base"] = {"thread_id": "earlier"}
+            source.write_text(json.dumps(rows[0]) + "\n")
+            with self.assertRaisesRegex(SystemExit, "original Codex store"):
+                display_index_id(source)
 
     def test_review_across_midnight_uses_the_review_turn_date(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -557,7 +567,9 @@ class ChatCodexV3Test(unittest.TestCase):
         default = b'{"type":"turn_context","payload":{"model":"example"}}\n'
         first = b'{"type":"response_item","payload":{"role":"user","type":"message","content":"one"}}\n'
         second = first.replace(b"one", b"two")
-        for baseline, retained in ((plan, b""), (plan + default, default)):
+        explicit = plan.replace(b'"plan"', b'"default"')
+        for baseline, resumed, retained in ((plan, default, b""), (plan, explicit, b""),
+                                            (plan + default, default, default)):
             with self.subTest(baseline=baseline), tempfile.TemporaryDirectory() as directory:
                 source, _, args = fixture(Path(directory))
                 original = baseline + source.read_bytes()
@@ -565,7 +577,7 @@ class ChatCodexV3Test(unittest.TestCase):
                 report = run(args)
                 manifest = json.loads(Path(report["manifest_path"]).read_text())
                 candidate = Path(report["compacted_copy"]).read_bytes()
-                source.write_bytes(candidate + default + first + default + second + plan)
+                source.write_bytes(candidate + resumed + first + resumed + second + plan)
                 self.assertEqual(recovery_bytes(manifest), original + first + retained + second + plan)
 
     def test_export_preserves_corrections_and_assistant_only_replies_in_source_order(self):

@@ -13,6 +13,10 @@ from uuid import UUID
 V3_PROFILE = "codex-chat-v3-weekly-summary"
 
 
+def _is_plan(row: dict) -> bool:
+    return (row["payload"].get("collaboration_mode") or {}).get("mode") == "plan"
+
+
 def recovery_bytes(manifest: dict) -> bytes:
     """Restore the exact original prefix, retaining only proven append-only work."""
     target = Path(manifest["source"]["path"])
@@ -43,7 +47,7 @@ def recovery_bytes(manifest: dict) -> bytes:
             row = json.loads(line)
             if row["type"] == "turn_context":
                 setup = True
-                plan_baseline = (row["payload"].get("collaboration_mode") or {}).get("mode") == "plan"
+                plan_baseline = _is_plan(row)
             elif row["type"] == "compacted":
                 setup = True
     kept = []
@@ -58,9 +62,8 @@ def recovery_bytes(manifest: dict) -> bytes:
                 raise SystemExit("Appended records overlap the original; stop recovery.")
             ordinal = row["ordinal"]
         if row["type"] == "turn_context":
-            # A fresh Default context omits the mode. Keeping even the second
-            # one masks Plan and stops Codex sending the Default instructions.
-            plan_baseline = plan_baseline and not row["payload"].get("collaboration_mode")
+            # Don't mask the restored Plan baseline before Codex sends Default instructions.
+            plan_baseline = plan_baseline and not _is_plan(row)
             if setup or plan_baseline:
                 setup = False
                 continue
@@ -122,7 +125,10 @@ def display_index_id(source: Path, *, recovery: bool = False) -> str:
         raise SystemExit("Check a linked rollout in its original Codex store, not a detached copy.")
     if not named or (store is None and f"{sid}_" not in source.stem):
         return sid
-    index_id = str(UUID(source.stem[-36:]))
+    try:
+        index_id = str(UUID(source.stem[-36:]))
+    except ValueError:
+        raise SystemExit(f"Invalid file ID in {source.name}. Use the original Codex filename.") from None
     if store is None:
         return index_id
     bases = {}

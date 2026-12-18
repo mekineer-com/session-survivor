@@ -89,7 +89,7 @@ def collect_rows(source: pathlib.Path) -> list[ChatRow]:
                        "task_started", "thread_rolled_back", "user_message", "agent_message",
                        "item_completed", "message", "context_compacted",
                    })
-        header, turns, _ = split_session_objects(records, apply_rewinds=True)
+        header, turns, _, _ = split_session_objects(records, apply_rewinds=True)
     for obj in header:
         if obj.get("type") == "session_meta":
             meta = obj["payload"]
