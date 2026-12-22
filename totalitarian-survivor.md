@@ -1,10 +1,11 @@
 # Take a Claude Code conversation back to an earlier reply
 
+Sometimes Claude Code blocks a reply and then continues to block replies
+to unrelated questions. You can restore the same session to just before
+the problem began and keep the earlier conversation.
+
 Choose the last reply you want to keep. Everything after that reply will
 remain in your backup but no longer appear in the restored conversation.
-
-This is a manual repair for Claude Code. [Codex can split one conversation
-across files](README.md#difficulties), so don't use this procedure on Codex.
 
 ## Back up the session
 
@@ -59,3 +60,6 @@ than discarding more conversation.
 
 To undo the repair, close Claude Code, save any new work separately, and
 restore your untouched backup.
+
+This procedure is for Claude Code only. [Codex can split one conversation
+across files](README.md#difficulties).
