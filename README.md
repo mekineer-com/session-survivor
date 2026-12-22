@@ -67,6 +67,10 @@ see all options. To finish, [check and install the candidate](#check-and-install
 
 ## Difficulties
 
+**Has Codex or Claude Code stopped answering even unrelated questions?**
+You can ask another agent to [restore the conversation to an earlier
+reply](totalitarian-survivor.md). Ordinary cleanup keeps the conversation.
+
 **One Codex conversation can span several files.** After a fork or rewind,
 Codex may read the beginning of the conversation from an earlier file.
 Ordinary cleanup can shrink the current file and keep that link. V3 needs
@@ -100,10 +104,6 @@ rollout, which may be a different session. If the visible chat and saved
 prompts disagree, stop and check the original before proceeding.
 
 ### Claude
-
-Need to undo the last part of a conversation? [Restore the same Claude Code
-session to an earlier reply](totalitarian-survivor.md). Ordinary cleanup
-keeps the conversation.
 
 Claude sometimes leaves recent replies out of its summary and carries them
 forward separately. Cleanup keeps that dialogue, the summaries, your queued
