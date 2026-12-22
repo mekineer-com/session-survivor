@@ -101,6 +101,10 @@ prompts disagree, stop and check the original before proceeding.
 
 ### Claude
 
+Need to undo the last part of a conversation? [Restore the same Claude Code
+session to an earlier reply](totalitarian-survivor.md). Ordinary cleanup
+keeps the conversation.
+
 Claude sometimes leaves recent replies out of its summary and carries them
 forward separately. Cleanup keeps that dialogue, the summaries, your queued
 follow-ups, the session title and the selected agent.
