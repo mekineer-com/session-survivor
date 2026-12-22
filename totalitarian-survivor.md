@@ -4,17 +4,24 @@ Sometimes Claude Code blocks a reply and then continues to block replies
 to unrelated questions. You can restore the same session to just before
 the problem began and keep the earlier conversation.
 
-Choose the last reply you want to keep. Everything after that reply will
-remain in your backup but no longer appear in the restored conversation.
+Find the last reply **before the discussion that led to the first blocked
+response**. Everything after that reply will remain in your backup but no
+longer appear in the restored conversation.
+
+The easiest way is to close the affected session and give another coding
+agent this guide, the project folder and a distinctive phrase from that
+reply. Ask it to confirm the cutoff with you before replacing the file.
+You can also follow the steps yourself.
 
 ## Back up the session
 
 1. If you use a program that sends messages to Claude, stop it first.
    Close Claude Code and
    [check that the process has stopped](CLAUDE_SESSION_ANALYSIS.md#closed-means-no-process).
-2. Find the conversation in `~/.claude/projects/<project>/<session-id>.jsonl`.
-   Confirm you recognize the last few exchanges. Make a private backup outside
-   the project and verify it matches the original.
+2. Search the contents of the `.jsonl` files under `~/.claude/projects/`
+   for that phrase. Confirm you recognize the last few exchanges in the
+   matching file. Its filename without `.jsonl` is the session ID.
+   Make a private backup outside the project and verify it matches the original.
 3. If you have a backup that ends at the chosen reply, check its session ID
    and [restore a copy of it](#resume-the-conversation). Otherwise, make
    a second copy of the current session and edit only that copy.
