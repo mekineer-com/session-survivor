@@ -50,7 +50,7 @@ beginning of the backup byte for byte. Check the last reply and session ID.
 
 With Claude still closed, confirm the original hasn't changed since you
 backed it up. Put the checked copy in its place under the original filename.
-If you use [Number One](https://github.com/mekineer-com/number-one#after-restoring-an-advisor),
+If you use [Number One](https://github.com/mekineer-com/number-one#when-your-advisor-stops-answering-even-simple-questions),
 check what the watcher will deliver before restarting it.
 
 From the same project folder, run `claude --resume <session-id>`. Look at
