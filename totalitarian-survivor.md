@@ -1,6 +1,10 @@
 # Restore a Codex or Claude Code conversation to an earlier reply
 
-Sometimes an agent stops answering even after you change the subject.
+Your AI provider's safety filters can mistake ordinary work for a security
+threat and block your agent's reply. Changing the subject doesn't remove
+the earlier discussion from the conversation, so the filters may keep
+blocking replies even to questions like "Are you there?"
+
 You can ask another coding agent to restore the same session to just
 before the problem began and keep the earlier conversation.
 
