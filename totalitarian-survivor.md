@@ -18,8 +18,9 @@ Use the guide for the affected session:
 - [Claude Code session analysis](CLAUDE_SESSION_ANALYSIS.md) for conversation
   history, background tasks and what Claude loads when it resumes.
 
-## Resume the trimmed session
+## Before resuming the trimmed session
 
-Tell your agent not to not read any file that could be a trigger,
-avoiding triggering words in the process.
-If you use [Number One](https://github.com/mekineer-com/number-one#when-your-advisor-stops-answering-even-simple-questions), check for other copies of the discussion before restarting the watcher.
+Check the agent's saved memory notes for copies of the discussion.
+If you use [Number One](https://github.com/mekineer-com/number-one#when-your-advisor-stops-answering-even-simple-questions),
+check the shared files before reopening the session. Talk to your advisor
+directly before restarting the watcher.
