@@ -22,5 +22,9 @@ Use the guide for the affected session:
 
 Check the agent's saved memory notes for copies of the discussion.
 If you use [Number One](https://github.com/mekineer-com/number-one#when-your-advisor-stops-answering-even-simple-questions),
-check the shared files before reopening the session. Talk to your advisor
-directly before restarting the watcher.
+check the shared files before reopening the session.
+
+## Resume the trimmed session
+
+Tell your agent not to read any file that could be a trigger,
+avoiding triggering words in the process.
